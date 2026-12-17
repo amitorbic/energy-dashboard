@@ -2,13 +2,23 @@
 # schemas/collections.py
 # =============================================================================
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer
 from typing import Optional, List, Any
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from enum import Enum
 
 
 # ── Enums ─────────────────────────────────────────────────────────────────────
+
+
+
+def _as_utc(v: Optional[datetime]) -> Optional[str]:
+    """Fields the API writes with datetime.utcnow() are stored naive in UTC.
+    Emit them with an explicit offset so the browser doesn't read them as
+    local time (in IST that showed a 24h approval expiring 5.5h early)."""
+    if v is None:
+        return None
+    return v.replace(tzinfo=timezone.utc).isoformat()
 
 
 class CollectionTrack(str, Enum):
@@ -153,6 +163,10 @@ class CollectionsAccountResponse(BaseModel):
     updated_at: datetime
     resolved_at: Optional[datetime]
 
+    @field_serializer("dnp_notice_sent_at", "resolved_at")
+    def _utc_fields(self, v: Optional[datetime]):
+        return _as_utc(v)
+
     class Config:
         from_attributes = True
 
@@ -281,8 +295,19 @@ class ApprovalQueueResponse(BaseModel):
     delinquency_tier: Optional[str] = None
     broker_name: Optional[str] = None
 
+    @field_serializer("expires_at", "reviewed_at")
+    def _utc_fields(self, v: Optional[datetime]):
+        return _as_utc(v)
+
     class Config:
         from_attributes = True
+
+
+class ApprovalListResponse(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    results: List[ApprovalQueueResponse]
 
 
 class ApprovalReviewRequest(BaseModel):
@@ -351,7 +376,9 @@ class DNPExecuteRequest(BaseModel):
     """Human executes DNP after approval — irreversible"""
 
     confirmed: bool = Field(..., description="Must be True to execute")
-    executed_by: str
+    # Ignored: the executor is taken from the caller's login token. Kept
+    # optional so existing clients that still send it don't 422.
+    executed_by: Optional[str] = None
     notes: Optional[str] = None
 
 

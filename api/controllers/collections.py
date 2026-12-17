@@ -33,6 +33,27 @@ logger = logging.getLogger(__name__)
 
 
 # =============================================================================
+# ERRORS — the router maps these to HTTP status codes (404 / 409 / 400)
+# =============================================================================
+
+
+class CollectionsNotFound(ValueError):
+    """Account / approval does not exist -> 404."""
+
+
+class CollectionsConflict(ValueError):
+    """Request clashes with current state (already reviewed, duplicate) -> 409."""
+
+
+class CollectionsRuleViolation(ValueError):
+    """A business / PUC rule forbids the action -> 400."""
+
+
+# PUCT Subst. R. 25.480 — disconnect notice must precede disconnect by 10 days.
+DNP_NOTICE_DAYS = 10
+
+
+# =============================================================================
 # ACCOUNT CRUD
 # =============================================================================
 
@@ -129,13 +150,15 @@ async def create_account(
     db: AsyncSession, data: dict, created_by: str
 ) -> CollectionsAccount:
     account = CollectionsAccount(**data)
+    # The create payload carries due_date but not days_overdue / total_due, so
+    # derive both before scoring (previously both read as 0 -> always LOW).
+    account.total_due = (data.get("usage_balance") or 0) + (data.get("etf_amount") or 0)
+    due = data.get("due_date")
+    account.days_overdue = max(0, (date.today() - due).days) if due else 0
     account.delinquency_score = _calc_score(
-        data.get("days_overdue", 0),
-        data.get("total_due", 0),
-        data.get("track", "INACTIVE"),
+        account.days_overdue, account.total_due, data.get("track", "INACTIVE")
     )
     account.delinquency_tier = _score_to_tier(account.delinquency_score)
-    account.total_due = data.get("usage_balance", 0) + data.get("etf_amount", 0)
     db.add(account)
     await db.flush()
 
@@ -146,7 +169,10 @@ async def create_account(
         actor_name=created_by,
         event_type=EventType.NOTE_ADDED,
         subject="Account added to collections",
-        body=f"Track: {data.get('track')} · Stage: {data.get('stage')} · Balance: ${data.get('usage_balance', 0):,.2f}",
+        body=(
+            f"Track: {_val(account.track)} · Stage: {_val(account.stage)} · "
+            f"Total due: ${float(account.total_due or 0):,.2f}"
+        ),
     )
 
     await db.commit()
@@ -157,9 +183,14 @@ async def create_account(
 async def update_account(
     db: AsyncSession, account_id: int, data: dict, updated_by: str
 ) -> CollectionsAccount:
-    account = await get_account(db, account_id)
-    if not account:
-        raise ValueError(f"Account {account_id} not found")
+    account = await _require_account(db, account_id)
+
+    # Stage moves must go through change_stage (timeline + DNP guard), not a
+    # silent PATCH.
+    if data.get("stage") is not None:
+        raise CollectionsRuleViolation(
+            "Stage cannot be changed via account update — use the stage-change action."
+        )
 
     for key, value in data.items():
         if value is not None and hasattr(account, key):
@@ -167,7 +198,7 @@ async def update_account(
 
     account.updated_at = datetime.utcnow()
 
-    if "usage_balance" in data or "etf_amount" in data:
+    if "usage_balance" in data or "etf_amount" in data or "days_overdue" in data:
         account.total_due = account.usage_balance + (
             account.etf_amount
             if account.etf_status not in ("WAIVED", "COLLECTED")
@@ -196,9 +227,21 @@ async def change_stage(
     changed_by: str,
     actor_type: ActorType = ActorType.HUMAN,
 ) -> CollectionsAccount:
-    account = await get_account(db, account_id)
-    if not account:
-        raise ValueError(f"Account {account_id} not found")
+    account = await _require_account(db, account_id)
+
+    # Disconnect is only reachable through execute_dnp, which enforces the
+    # approved-notice + 10-day PUC rule. A plain stage change must not bypass it.
+    if new_stage == CollectionStage.DNP_ACTIVE and account.stage != CollectionStage.DNP_ACTIVE:
+        raise CollectionsRuleViolation(
+            "DNP_ACTIVE can only be set by executing an approved DNP "
+            "(PUC 10-day notice rule)."
+        )
+    # DNP_NOTICE means a notice was actually approved and issued.
+    if new_stage == CollectionStage.DNP_NOTICE and not account.dnp_notice_sent_at:
+        raise CollectionsRuleViolation(
+            "DNP_NOTICE is set automatically when a DNP notice is approved — "
+            "queue a DNP notice instead."
+        )
 
     old_stage = account.stage
     account.stage = new_stage
@@ -209,8 +252,6 @@ async def change_stage(
     # Update flags based on stage
     if new_stage == CollectionStage.IN_LEGAL:
         account.is_legal = True
-    if new_stage == CollectionStage.DNP_ACTIVE:
-        account.is_dnp_active = True
     if new_stage == CollectionStage.MVO:
         account.is_mvo = True
         account.is_dnp_active = False
@@ -224,9 +265,9 @@ async def change_stage(
         actor_type=actor_type,
         actor_name=changed_by,
         event_type=EventType.STAGE_CHANGED,
-        subject=f"Stage changed: {old_stage} → {new_stage}",
+        subject=f"Stage changed: {_val(old_stage)} → {_val(new_stage)}",
         body=reason,
-        metadata={"from_stage": old_stage, "to_stage": new_stage},
+        metadata={"from_stage": _val(old_stage), "to_stage": _val(new_stage)},
     )
 
     await db.commit()
@@ -246,17 +287,42 @@ async def send_dnp_notice(
     requested_by: str,
 ) -> CollectionsApprovalQueue:
     """
-    Queue DNP notice for human approval.
-    Enforces PUC 10-day rule — sets dnp_eligible_after.
-    """
-    account = await get_account(db, account_id)
-    if not account:
-        raise ValueError(f"Account {account_id} not found")
+    Queue a DNP notice for human approval.
 
-    # PUC rule: notice must be sent 10 days before disconnect
-    eligible_after = date.today() + timedelta(days=10)
-    account.dnp_notice_sent_at = datetime.utcnow()
-    account.dnp_eligible_after = eligible_after
+    Nothing on the account changes here: the 10-day PUC clock starts only when
+    the request is APPROVED (see _apply_approved_dnp_notice). Queuing alone is
+    not a notice to the customer.
+    """
+    account = await _require_account(db, account_id)
+
+    if _val(account.track) != CollectionTrack.ACTIVE.value:
+        raise CollectionsRuleViolation(
+            "DNP applies only to ACTIVE-track accounts (customer still on our service)."
+        )
+    if account.is_paid:
+        raise CollectionsRuleViolation("Account is paid — no DNP notice needed.")
+    if account.is_dnp_active:
+        raise CollectionsRuleViolation("Account is already disconnected (DNP active).")
+    if account.dnp_notice_sent_at:
+        raise CollectionsConflict(
+            f"A DNP notice was already issued on {account.dnp_notice_sent_at:%Y-%m-%d} "
+            f"(disconnect eligible after {account.dnp_eligible_after})."
+        )
+
+    existing = (
+        await db.execute(
+            select(CollectionsApprovalQueue.id).where(
+                CollectionsApprovalQueue.account_id == account_id,
+                CollectionsApprovalQueue.action_type == ApprovalActionType.SEND_DNP_NOTICE,
+                CollectionsApprovalQueue.status == ApprovalStatus.PENDING,
+                CollectionsApprovalQueue.expires_at > datetime.utcnow(),
+            )
+        )
+    ).first()
+    if existing:
+        raise CollectionsConflict(
+            "A DNP notice request for this account is already waiting in the approval queue."
+        )
 
     case_data = {
         "customer_name": account.customer_name,
@@ -264,10 +330,10 @@ async def send_dnp_notice(
         "account_number": account.account_number,
         "total_due": account.total_due,
         "days_overdue": account.days_overdue,
-        "track": account.track,
-        "stage": account.stage,
-        "dnp_eligible_after": str(eligible_after),
-        "puc_rule": "PUCT Subst. R. 25.480 — 10-day advance notice required",
+        "track": _val(account.track),
+        "stage": _val(account.stage),
+        "reason": reason,
+        "puc_rule": f"PUCT Subst. R. 25.480 — {DNP_NOTICE_DAYS}-day advance notice required",
     }
 
     approval = CollectionsApprovalQueue(
@@ -276,17 +342,21 @@ async def send_dnp_notice(
         case_summary=(
             f"{account.customer_name} (ESIID: {account.esiid}) is {account.days_overdue} days overdue "
             f"with ${account.total_due:,.2f} outstanding. Requesting DNP notice. "
-            f"Per PUC rules, disconnect cannot occur before {eligible_after}."
+            f"Per PUC rules, disconnect cannot occur until {DNP_NOTICE_DAYS} days after the notice is issued."
         ),
         case_data=case_data,
-        recommended_action=f"Send DNP notice today. Earliest disconnect date: {eligible_after}.",
+        recommended_action=(
+            f"Approve to issue the DNP notice. Earliest disconnect will be "
+            f"{DNP_NOTICE_DAYS} days after approval."
+        ),
         risk_level=DelinquencyTier.HIGH,
         puc_compliant=True,
-        puc_notes=f"10-day notice rule satisfied if sent today. Eligible after: {eligible_after}",
+        puc_notes=f"{DNP_NOTICE_DAYS}-day clock starts on approval.",
         expires_at=datetime.utcnow() + timedelta(hours=24),
         created_by=requested_by,
     )
     db.add(approval)
+    await db.flush()
 
     await _write_timeline(
         db=db,
@@ -296,12 +366,52 @@ async def send_dnp_notice(
         event_type=EventType.APPROVAL_REQUESTED,
         subject="DNP notice queued for approval",
         body=reason,
-        metadata={"action": "SEND_DNP_NOTICE", "eligible_after": str(eligible_after)},
+        metadata={"action": "SEND_DNP_NOTICE", "approval_id": approval.id},
+        approval_queue_id=approval.id,
     )
 
     await db.commit()
     await db.refresh(approval)
     return approval
+
+
+async def _apply_approved_dnp_notice(
+    db: AsyncSession,
+    account: CollectionsAccount,
+    approval: CollectionsApprovalQueue,
+    approved_by: str,
+) -> None:
+    """An approved SEND_DNP_NOTICE issues the notice and starts the PUC clock."""
+    now = datetime.utcnow()
+    eligible_after = date.today() + timedelta(days=DNP_NOTICE_DAYS)
+    old_stage = _val(account.stage)
+
+    account.dnp_notice_sent_at = now
+    account.dnp_eligible_after = eligible_after
+    account.stage = CollectionStage.DNP_NOTICE
+    account.stage_entered_at = now
+    account.stage_updated_by = approved_by
+    account.updated_at = now
+
+    await _write_timeline(
+        db=db,
+        account_id=account.id,
+        actor_type=ActorType.HUMAN,
+        actor_name=approved_by,
+        event_type=EventType.DNP_NOTICE_SENT,
+        subject=f"DNP notice issued — disconnect eligible after {eligible_after}",
+        body=(
+            f"Stage {old_stage} → DNP_NOTICE. {DNP_NOTICE_DAYS}-day PUC notice period "
+            f"runs until {eligible_after}."
+        ),
+        metadata={
+            "approval_id": approval.id,
+            "from_stage": old_stage,
+            "to_stage": "DNP_NOTICE",
+            "eligible_after": str(eligible_after),
+        },
+        approval_queue_id=approval.id,
+    )
 
 
 async def execute_dnp(
@@ -311,24 +421,36 @@ async def execute_dnp(
     notes: Optional[str] = None,
 ) -> CollectionsAccount:
     """
-    Execute DNP — HUMAN ONLY. Checks PUC eligibility date first.
+    Execute DNP — HUMAN ONLY. Requires an approved, issued DNP notice and the
+    full PUC notice period to have elapsed.
     """
-    account = await get_account(db, account_id)
-    if not account:
-        raise ValueError(f"Account {account_id} not found")
+    account = await _require_account(db, account_id)
 
-    # Hard PUC check
-    if account.dnp_eligible_after and date.today() < account.dnp_eligible_after:
-        raise ValueError(
+    if account.is_dnp_active:
+        raise CollectionsConflict("DNP is already active on this account.")
+    if account.is_paid:
+        raise CollectionsRuleViolation("Account is paid — DNP not allowed.")
+    if _val(account.track) != CollectionTrack.ACTIVE.value:
+        raise CollectionsRuleViolation("DNP applies only to ACTIVE-track accounts.")
+    # Hard PUC check: no notice on record means no disconnect, full stop.
+    if not account.dnp_notice_sent_at or not account.dnp_eligible_after:
+        raise CollectionsRuleViolation(
+            "PUC violation: no approved DNP notice on record. Queue and approve a "
+            "DNP notice first."
+        )
+    if date.today() < account.dnp_eligible_after:
+        raise CollectionsRuleViolation(
             f"PUC violation: DNP cannot be executed until {account.dnp_eligible_after}. "
             f"Today is {date.today()}."
         )
 
+    old_stage = _val(account.stage)
     account.is_dnp_active = True
     account.dnp_executed_at = datetime.utcnow()
     account.dnp_executed_by = executed_by
     account.stage = CollectionStage.DNP_ACTIVE
     account.stage_entered_at = datetime.utcnow()
+    account.stage_updated_by = executed_by
     account.updated_at = datetime.utcnow()
 
     await _write_timeline(
@@ -339,7 +461,12 @@ async def execute_dnp(
         event_type=EventType.DNP_EXECUTED,
         subject="DNP executed — power temporarily disconnected",
         body=notes or "DNP executed by staff.",
-        metadata={"executed_by": executed_by, "date": str(date.today())},
+        metadata={
+            "executed_by": executed_by,
+            "date": str(date.today()),
+            "from_stage": old_stage,
+            "notice_sent_at": account.dnp_notice_sent_at.isoformat(),
+        },
     )
 
     await db.commit()
@@ -400,6 +527,10 @@ async def review_approval(
     reviewed_by: str,
     reviewer_notes: Optional[str] = None,
 ) -> CollectionsApprovalQueue:
+    decision = _val(decision)
+    if decision not in (ApprovalStatus.APPROVED.value, ApprovalStatus.DENIED.value):
+        raise CollectionsRuleViolation("Decision must be APPROVED or DENIED.")
+
     result = await db.execute(
         select(CollectionsApprovalQueue).where(
             CollectionsApprovalQueue.id == approval_id
@@ -407,9 +538,28 @@ async def review_approval(
     )
     approval = result.scalar_one_or_none()
     if not approval:
-        raise ValueError(f"Approval {approval_id} not found")
-    if approval.status != ApprovalStatus.PENDING:
-        raise ValueError(f"Approval already {approval.status}")
+        raise CollectionsNotFound(f"Approval {approval_id} not found")
+    if _val(approval.status) != ApprovalStatus.PENDING.value:
+        raise CollectionsConflict(f"Approval already {_val(approval.status)}")
+    if approval.expires_at and approval.expires_at <= datetime.utcnow():
+        approval.status = ApprovalStatus.EXPIRED
+        await db.commit()
+        raise CollectionsConflict(
+            "This approval request has expired — queue a new one if still needed."
+        )
+
+    action = _val(approval.action_type)
+    account = await _require_account(db, approval.account_id)
+
+    # Re-validate against the account's *current* state before acting on an
+    # approval that may have sat in the queue (e.g. customer paid meanwhile).
+    if decision == ApprovalStatus.APPROVED.value and action == ApprovalActionType.SEND_DNP_NOTICE.value:
+        if account.is_paid:
+            raise CollectionsRuleViolation(
+                "Account has been paid since this was queued — deny it instead."
+            )
+        if account.dnp_notice_sent_at:
+            raise CollectionsConflict("A DNP notice has already been issued for this account.")
 
     approval.status = decision
     approval.reviewed_by = reviewed_by
@@ -418,7 +568,7 @@ async def review_approval(
 
     event = (
         EventType.APPROVAL_GRANTED
-        if decision == "APPROVED"
+        if decision == ApprovalStatus.APPROVED.value
         else EventType.APPROVAL_DENIED
     )
 
@@ -428,10 +578,14 @@ async def review_approval(
         actor_type=ActorType.HUMAN,
         actor_name=reviewed_by,
         event_type=event,
-        subject=f"Approval {decision.lower()}: {approval.action_type}",
+        subject=f"Approval {decision.lower()}: {action}",
         body=reviewer_notes or "",
-        metadata={"approval_id": approval_id, "action_type": approval.action_type},
+        metadata={"approval_id": approval_id, "action_type": action},
+        approval_queue_id=approval_id,
     )
+
+    if decision == ApprovalStatus.APPROVED.value and action == ApprovalActionType.SEND_DNP_NOTICE.value:
+        await _apply_approved_dnp_notice(db, account, approval, reviewed_by)
 
     await db.commit()
     await db.refresh(approval)
@@ -464,6 +618,7 @@ async def add_note(
     added_by: str,
     actor_type: ActorType = ActorType.HUMAN,
 ) -> CollectionsTimeline:
+    await _require_account(db, account_id)
     entry = await _write_timeline(
         db=db,
         account_id=account_id,
@@ -474,6 +629,9 @@ async def add_note(
         body=note,
     )
     await db.commit()
+    # created_at is a server default: reload it, or serialising the response
+    # does lazy IO outside the async context and the route 500s.
+    await db.refresh(entry)
     return entry
 
 
@@ -593,9 +751,10 @@ async def update_etf_status(
     notes: Optional[str] = None,
     amount: Optional[float] = None,
 ) -> CollectionsAccount:
-    account = await get_account(db, account_id)
-    if not account:
-        raise ValueError(f"Account {account_id} not found")
+    new_status = (new_status or "").upper()
+    if new_status not in ("WAIVED", "COLLECTED", "NEGOTIATING"):
+        raise CollectionsRuleViolation("ETF status must be WAIVED, COLLECTED or NEGOTIATING.")
+    account = await _require_account(db, account_id)
 
     account.etf_status = new_status
     if new_status == "WAIVED":
@@ -677,13 +836,18 @@ async def process_ar_import(
                 stats["updated"] += 1
 
             else:
-                # Determine track from stage
-                stage = str(row.get("stage", "EMAIL_OUTREACH")).upper()
+                # Determine track from stage. A blank or unknown stage falls
+                # back to the inactive default rather than failing the whole
+                # commit at flush time; MVO is part of the ACTIVE track.
+                stage = str(row.get("stage") or "").strip().upper().replace(" ", "_")
+                if stage not in CollectionStage.__members__:
+                    stage = "EMAIL_OUTREACH"
                 track = (
                     "ACTIVE"
-                    if stage in ("REMINDER", "DNP_NOTICE", "DNP_ACTIVE")
+                    if stage in ("REMINDER", "DNP_NOTICE", "DNP_ACTIVE", "MVO")
                     else "INACTIVE"
                 )
+                days_overdue = int(row.get("days_overdue", 0) or 0)
 
                 new_account = CollectionsAccount(
                     customer_name=str(row.get("customer_name", "")),
@@ -694,9 +858,11 @@ async def process_ar_import(
                     stage=stage,
                     usage_balance=float(row.get("usage_balance", 0)),
                     etf_amount=float(row.get("etf_amount", 0)),
-                    days_overdue=int(row.get("days_overdue", 0)),
-                    due_date=date.today(),
-                    broker_name=row.get("broker_name"),
+                    days_overdue=days_overdue,
+                    # The sheet gives days past due, not a due date: back it out
+                    # so the two agree (was always today, i.e. 0 days overdue).
+                    due_date=date.today() - timedelta(days=max(days_overdue, 0)),
+                    broker_name=row.get("broker_name") or None,
                 )
                 new_account.total_due = (
                     new_account.usage_balance + new_account.etf_amount
@@ -708,6 +874,19 @@ async def process_ar_import(
                     new_account.delinquency_score
                 )
                 db.add(new_account)
+                await db.flush()
+                await _write_timeline(
+                    db=db,
+                    account_id=new_account.id,
+                    actor_type=ActorType.SYSTEM,
+                    actor_name=uploaded_by,
+                    event_type=EventType.NOTE_ADDED,
+                    subject="Account added to collections (AR import)",
+                    body=(
+                        f"Track: {track} · Stage: {stage} · "
+                        f"Total due: ${float(new_account.total_due or 0):,.2f}"
+                    ),
+                )
                 stats["created"] += 1
 
         except Exception as e:
@@ -723,6 +902,20 @@ async def process_ar_import(
 # =============================================================================
 # HELPERS
 # =============================================================================
+
+
+def _val(x):
+    """Enum member -> its plain value ('REMINDER'), anything else unchanged.
+    str() on a str-Enum gives 'CollectionStage.REMINDER', which is not what we
+    want in timeline text or JSON metadata."""
+    return getattr(x, "value", x)
+
+
+async def _require_account(db: AsyncSession, account_id: int) -> CollectionsAccount:
+    account = await get_account(db, account_id)
+    if not account:
+        raise CollectionsNotFound(f"Account {account_id} not found")
+    return account
 
 
 def _calc_score(days_overdue: int, amount: float, track: str) -> int:
@@ -772,6 +965,7 @@ async def _write_timeline(
     subject: Optional[str] = None,
     body: Optional[str] = None,
     metadata: Optional[dict] = None,
+    approval_queue_id: Optional[int] = None,
 ) -> CollectionsTimeline:
     entry = CollectionsTimeline(
         account_id=account_id,
@@ -781,6 +975,7 @@ async def _write_timeline(
         subject=subject,
         body=body,
         event_metadata=metadata,
+        approval_queue_id=approval_queue_id,
     )
     db.add(entry)
     await db.flush()

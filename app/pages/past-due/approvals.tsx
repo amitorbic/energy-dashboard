@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/router";
 import PastDueLayout from "../../components/PastDueLayout";
 import api from "../../utils/api";
+import { apiErrorMessage } from "../../utils/apiError";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -104,7 +105,7 @@ function ReviewPanel({
       onReview();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to submit decision");
+      setError(apiErrorMessage(err, "Failed to submit decision"));
     } finally {
       setLoading(false);
     }
@@ -297,7 +298,7 @@ export default function ApprovalsPage() {
       setApprovals(data.results ?? []);
       setTotal(data.total ?? 0);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unknown error");
+      setError(apiErrorMessage(err, "Unknown error"));
       setApprovals([]);
     } finally {
       setLoading(false);

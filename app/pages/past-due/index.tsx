@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/router";
 import PastDueLayout from "../../components/PastDueLayout";
 import api from "../../utils/api";
+import { apiErrorMessage } from "../../utils/apiError";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -136,7 +137,7 @@ export default function PastDueDashboard() {
       const res = await api.get('/collections/dashboard');
       setSummary(res.data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load summary");
+      setError(apiErrorMessage(err, "Failed to load summary"));
     }
   };
 
@@ -160,12 +161,21 @@ export default function PastDueDashboard() {
       setAccounts(data.results ?? []);
       setTotal(data.total ?? 0);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unknown error");
+      setError(apiErrorMessage(err, "Unknown error"));
       setAccounts([]);
     } finally {
       setLoading(false);
     }
   }, [page, activeTab, search, stageFilter, tierFilter, etfOnly, legalOnly]);
+
+  // The sidebar links to /past-due?track=ACTIVE|INACTIVE: keep the tab in step with the URL.
+  const queryTrack = router.query.track;
+  useEffect(() => {
+    if (!router.isReady) return;
+    const t = queryTrack === "ACTIVE" || queryTrack === "INACTIVE" ? queryTrack : "ALL";
+    setActiveTab(t);
+    setPage(1);
+  }, [router.isReady, queryTrack]);
 
   useEffect(() => {
     fetchSummary();
@@ -317,6 +327,11 @@ export default function PastDueDashboard() {
               onClick={() => {
                 setActiveTab(t);
                 setPage(1);
+                router.replace(
+                  t === "ALL" ? "/past-due" : `/past-due?track=${t}`,
+                  undefined,
+                  { shallow: true },
+                );
               }}
               className="px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors"
               style={activeTab === t

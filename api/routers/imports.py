@@ -365,6 +365,12 @@ def _apply_mapping(raw_rows: list, mapping: dict, file_type: str) -> list:
                 continue
             val = row.get(src_col, "")
 
+            # Several sheet columns can map to one field (e.g. three name
+            # columns -> customer_name). A blank one must not wipe a value an
+            # earlier column already supplied.
+            if dest_field in mapped and (val is None or str(val).strip() in ("", "nan")):
+                continue
+
             # Type coercions
             if dest_field in (
                 "usage_balance",

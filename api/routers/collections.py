@@ -33,6 +33,7 @@ from schemas.collections import (
     AddNoteRequest,
     StageChangeRequest,
     ApprovalQueueResponse,
+    ApprovalListResponse,
     ApprovalReviewRequest,
     RequestApprovalRequest,
     ARRExposureRow,
@@ -64,11 +65,29 @@ from controllers.collections import (
     get_dashboard_summary,
     update_etf_status,
     process_ar_import,
+    CollectionsNotFound,
+    CollectionsConflict,
+    CollectionsRuleViolation,
 )
+from middleware.auth import require_auth
 
 TEMP_UPLOAD_DIR = os.path.join(tempfile.gettempdir(), "ameripower_uploads")
 os.makedirs(TEMP_UPLOAD_DIR, exist_ok=True)
 router = APIRouter(prefix="/api/collections", tags=["collections"])
+
+
+def _actor(user: dict) -> str:
+    """Who is acting, for the timeline / approval audit trail."""
+    return str(user.get("username") or user.get("email") or user.get("user_id") or "unknown")
+
+
+def _http(e: ValueError) -> HTTPException:
+    """Map controller errors to proper HTTP codes instead of a bare 500."""
+    if isinstance(e, CollectionsNotFound):
+        return HTTPException(status_code=404, detail=str(e))
+    if isinstance(e, CollectionsConflict):
+        return HTTPException(status_code=409, detail=str(e))
+    return HTTPException(status_code=400, detail=str(e))
 
 
 # =============================================================================
@@ -164,9 +183,12 @@ async def get_account_by_esiid_route(
 async def create_collections_account(
     payload: CollectionsAccountCreate,
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
-    account = await create_account(db, payload.model_dump(), "system")
-    return account
+    try:
+        return await create_account(db, payload.model_dump(), _actor(user))
+    except ValueError as e:
+        raise _http(e)
 
 
 @router.patch("/accounts/{account_id}", response_model=CollectionsAccountResponse)
@@ -174,10 +196,13 @@ async def update_collections_account(
     account_id: int,
     payload: CollectionsAccountUpdate,
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
     data = {k: v for k, v in payload.model_dump().items() if v is not None}
-    account = await update_account(db, account_id, data, "system")
-    return account
+    try:
+        return await update_account(db, account_id, data, _actor(user))
+    except ValueError as e:
+        raise _http(e)
 
 
 # =============================================================================
@@ -190,15 +215,18 @@ async def change_account_stage(
     account_id: int,
     payload: StageChangeRequest,
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
-    account = await change_stage(
-        db=db,
-        account_id=account_id,
-        new_stage=payload.new_stage,
-        reason=payload.reason,
-        changed_by="system",
-    )
-    return account
+    try:
+        return await change_stage(
+            db=db,
+            account_id=account_id,
+            new_stage=payload.new_stage,
+            reason=payload.reason,
+            changed_by=_actor(user),
+        )
+    except ValueError as e:
+        raise _http(e)
 
 
 # =============================================================================
@@ -223,9 +251,12 @@ async def add_account_note(
     account_id: int,
     payload: AddNoteRequest,
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
-    entry = await add_note(db, account_id, payload.note, "system")
-    return entry
+    try:
+        return await add_note(db, account_id, payload.note, _actor(user))
+    except ValueError as e:
+        raise _http(e)
 
 
 # =============================================================================
@@ -238,9 +269,13 @@ async def request_dnp_notice(
     account_id: int,
     payload: DNPNoticeRequest,
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
-    """Queue DNP notice for human approval. PUC 10-day rule enforced."""
-    approval = await send_dnp_notice(db, account_id, payload.reason, "system")
+    """Queue DNP notice for human approval. The PUC 10-day clock starts on approval."""
+    try:
+        approval = await send_dnp_notice(db, account_id, payload.reason, _actor(user))
+    except ValueError as e:
+        raise _http(e)
     account = await get_account(db, account_id)
     result = ApprovalQueueResponse.model_validate(approval)
     result.customer_name = account.customer_name
@@ -260,12 +295,15 @@ async def execute_dnp_action(
     account_id: int,
     payload: DNPExecuteRequest,
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
-    """Execute DNP. HUMAN ONLY. PUC eligibility date enforced."""
+    """Execute DNP. HUMAN ONLY. Approved notice + PUC eligibility date enforced."""
     if not payload.confirmed:
         raise HTTPException(status_code=400, detail="Must confirm=true to execute DNP")
-    account = await execute_dnp(db, account_id, payload.executed_by, payload.notes)
-    return account
+    try:
+        return await execute_dnp(db, account_id, _actor(user), payload.notes)
+    except ValueError as e:
+        raise _http(e)
 
 
 # =============================================================================
@@ -294,11 +332,14 @@ async def update_etf(
     notes: Optional[str] = Query(None),
     amount: Optional[float] = Query(None),
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
-    account = await update_etf_status(
-        db, account_id, new_status, "system", notes, amount
-    )
-    return account
+    try:
+        return await update_etf_status(
+            db, account_id, new_status, _actor(user), notes, amount
+        )
+    except ValueError as e:
+        raise _http(e)
 
 
 # =============================================================================
@@ -306,7 +347,7 @@ async def update_etf(
 # =============================================================================
 
 
-@router.get("/approvals", response_model=CollectionsListResponse)
+@router.get("/approvals", response_model=ApprovalListResponse)
 async def list_approvals(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -340,15 +381,18 @@ async def review_approval_action(
     approval_id: int,
     payload: ApprovalReviewRequest,
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
-    approval = await review_approval(
-        db=db,
-        approval_id=approval_id,
-        decision=payload.decision,
-        reviewed_by="system",
-        reviewer_notes=payload.reviewer_notes,
-    )
-    return approval
+    try:
+        return await review_approval(
+            db=db,
+            approval_id=approval_id,
+            decision=payload.decision,
+            reviewed_by=_actor(user),
+            reviewer_notes=payload.reviewer_notes,
+        )
+    except ValueError as e:
+        raise _http(e)
 
 
 # =============================================================================
@@ -384,6 +428,7 @@ async def etf_open_report(db: AsyncSession = Depends(get_db)):
 async def import_ar_sheet(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
     if not file.filename.endswith((".xlsx", ".xls", ".csv")):
         raise HTTPException(status_code=400, detail="File must be .xlsx, .xls, or .csv")
@@ -398,7 +443,7 @@ async def import_ar_sheet(
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Could not parse file: {e}")
 
-    stats = await process_ar_import(db, rows, "system")
+    stats = await process_ar_import(db, rows, _actor(user))
 
     return ARImportCommitResponse(
         import_id=0,

@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/router";
 import PastDueLayout from "../../components/PastDueLayout";
 import api from "../../utils/api";
+import { apiErrorMessage } from "../../utils/apiError";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -159,7 +160,7 @@ function StageModal({
       onSave();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save");
+      setError(apiErrorMessage(err, "Failed to save"));
     } finally {
       setSaving(false);
     }
@@ -179,7 +180,11 @@ function StageModal({
             className="w-full rounded-[var(--r-sm)] border px-3 py-2 text-sm outline-none focus:border-[var(--accent-light)]"
             style={{ borderColor: "var(--ct-border-default)", color: "var(--ct-text-primary)" }}
           >
-            {STAGES.map((s) => (
+            {STAGES.filter(
+              // DNP_NOTICE / DNP_ACTIVE are set only by the approved-notice and
+              // execute-DNP flows (PUC rule) — not by a manual stage change.
+              (s) => !["DNP_NOTICE", "DNP_ACTIVE"].includes(s) || s === account.stage,
+            ).map((s) => (
               <option key={s} value={s}>
                 {s.replace(/_/g, " ")}
               </option>
@@ -248,7 +253,7 @@ function NoteModal({
       onSave();
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save");
+      setError(apiErrorMessage(err, "Failed to save"));
     } finally {
       setSaving(false);
     }
@@ -320,7 +325,7 @@ export default function AccountDetailPage() {
       setAccount(acctRes.data);
       setTimeline(tlRes.data ?? []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unknown error");
+      setError(apiErrorMessage(err, "Unknown error"));
     } finally {
       setLoading(false);
     }
@@ -339,7 +344,7 @@ export default function AccountDetailPage() {
       setDnpSent(true);
       fetchData();
     } catch (err) {
-      setDnpError(err instanceof Error ? err.message : "Failed to queue DNP notice");
+      setDnpError(apiErrorMessage(err, "Failed to queue DNP notice"));
     } finally {
       setDnpLoading(false);
     }
@@ -580,13 +585,13 @@ export default function AccountDetailPage() {
               </button>
 
               {/* DNP Notice — active track only */}
-              {account.track === "ACTIVE" && !account.is_dnp_active && (
+              {account.track === "ACTIVE" && !account.is_dnp_active && !account.is_paid && !account.dnp_notice_sent_at && (
                 <div className="rounded-[var(--r-md)] border p-3 space-y-2" style={{ borderColor: "var(--amber-light-tint)", background: "var(--amber-light-tint)" }}>
                   <p className="text-xs font-medium" style={{ color: "var(--amber-light)" }}>
                     Queue DNP Notice
                   </p>
                   <p className="text-xs" style={{ color: "var(--amber-light)" }}>
-                    PUC 10-day rule enforced. Goes to approval queue.
+                    Goes to approval queue. The PUC 10-day clock starts when it is approved.
                   </p>
                   {dnpSent ? (
                     <p className="text-xs font-medium" style={{ color: "var(--success-light)" }}>

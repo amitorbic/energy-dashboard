@@ -68,8 +68,15 @@ async def post_payment(
     account = result.scalar_one_or_none()
 
     # Snapshot balances (use 0 if account not in collections)
-    usage_before = float(account.usage_balance) if account else 0.0
-    etf_before = float(account.etf_amount) if account else 0.0
+    usage_before = float(account.usage_balance or 0) if account else 0.0
+    # A waived / already-collected ETF is no longer owed — don't let a payment
+    # be applied against it (matches how total_due is computed elsewhere).
+    etf_status_before = getattr(account.etf_status, "value", account.etf_status) if account else None
+    etf_before = (
+        float(account.etf_amount or 0)
+        if account and etf_status_before not in ("WAIVED", "COLLECTED")
+        else 0.0
+    )
     total_before = usage_before + etf_before
 
     # ── 2. Calculate application split ────────────────────────────────────
@@ -93,8 +100,7 @@ async def post_payment(
         usage_after == 0.0
         and etf_after > 0.0
         and account is not None
-        and account.etf_amount > 0
-        and account.etf_status not in ("WAIVED", "COLLECTED")
+        and etf_before > 0
     )
 
     # ── 4. Write payment record ───────────────────────────────────────────
@@ -129,7 +135,16 @@ async def post_payment(
 
     # ── 5. Update collections account if linked ────────────────────────────
     if account:
+        stage_before = getattr(account.stage, "value", account.stage)
         account.usage_balance = usage_after
+        # Previously only usage was written back: the ETF balance never went
+        # down and total_due stayed at its pre-payment value.
+        if applied_etf > 0:
+            account.etf_amount = etf_after
+            if etf_after == 0.0:
+                account.etf_status = "COLLECTED"
+                account.etf_flag = False
+        account.total_due = total_after
         account.amount_paid = (account.amount_paid or 0) + amount
         account.last_payment_date = received_date
         account.last_payment_amount = amount
@@ -193,6 +208,9 @@ async def post_payment(
                 "balance_after": total_after,
                 "etf_flag": etf_flag_triggered,
                 "resolved": is_resolved,
+                # Needed to undo this payment exactly if it later bounces.
+                "stage_before": stage_before,
+                "etf_status_before": etf_status_before,
             },
         )
         db.add(timeline)
@@ -260,11 +278,50 @@ async def mark_bounced(
         account = result2.scalar_one_or_none()
         if account:
             account.usage_balance = payment.usage_balance_before
+            if (payment.applied_to_etf or 0) > 0:
+                account.etf_amount = payment.etf_balance_before
+            account.total_due = payment.balance_before
             account.amount_paid = max(0.0, (account.amount_paid or 0) - payment.amount)
-            account.is_paid = False
             # If ETF flag was triggered by this payment, clear it
             if payment.triggered_etf_flag:
                 account.etf_flag = False
+
+            # Undo what this payment changed on the account, using the
+            # snapshot written to its timeline entry at post time.
+            metas = (
+                await db.execute(
+                    select(CollectionsTimeline.event_metadata).where(
+                        CollectionsTimeline.account_id == account.id,
+                        CollectionsTimeline.event_metadata["payment_id"].as_integer()
+                        == payment.id,
+                    )
+                )
+            ).scalars().all()
+            # The main payment entry is the one carrying balance_before (the
+            # separate ETF_FLAGGED entry shares payment_id but not the snapshot).
+            snap = next((m for m in metas if m and "balance_before" in m), {})
+            if snap.get("etf_status_before") and (payment.applied_to_etf or 0) > 0:
+                account.etf_status = snap["etf_status_before"]
+                if (account.etf_amount or 0) > 0 and (account.usage_balance or 0) == 0:
+                    account.etf_flag = True
+            if account.is_paid and snap.get("resolved"):
+                account.is_paid = False
+                account.resolved_at = None
+                track = getattr(account.track, "value", account.track)
+                account.stage = snap.get("stage_before") or (
+                    "REMINDER" if track == "ACTIVE" else "EMAIL_OUTREACH"
+                )
+                account.stage_entered_at = datetime.utcnow()
+            elif not snap:
+                # Pre-fix payment with no snapshot: keep the old behaviour.
+                account.is_paid = False
+
+            account.delinquency_score = _calc_delinquency_score(
+                days_overdue=account.days_overdue,
+                amount=account.total_due,
+                track=account.track,
+            )
+            account.delinquency_tier = _score_to_tier(account.delinquency_score)
 
             timeline = CollectionsTimeline(
                 account_id=account.id,
