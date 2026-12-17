@@ -16,8 +16,53 @@ import tempfile
 import re
 
 from utils.database import get_db
+from middleware.auth import require_auth
 
-router = APIRouter(prefix="/api/imports", tags=["imports"])
+# Every route needs a logged-in user; _require_file_type_access then checks
+# the module that owns the data the file would change.
+router = APIRouter(
+    prefix="/api/imports", tags=["imports"], dependencies=[Depends(require_auth)]
+)
+
+# Which ORBIC module a file type writes into (matches main.py's gating of the
+# collections router, operations, and the payments router, audit).
+FILE_TYPE_MODULE = {
+    "AR_SHEET": "operations",
+    "PAYMENT_SHEET": "audit",
+    "BILLING_SHEET": "audit",
+}
+
+ALLOWED_EXTS = (".xlsx", ".xls", ".csv")
+_FILE_KEY_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def _actor(user: dict) -> str:
+    """Who ran the import, for the audit trail (same rule as collections)."""
+    return str(user.get("username") or user.get("email") or user.get("user_id") or "unknown")
+
+
+def _require_file_type_access(user: dict, file_type: str) -> None:
+    if file_type not in FILE_TYPE_CONFIG:
+        raise HTTPException(status_code=400, detail=f"Unknown file_type: {file_type}")
+    module = FILE_TYPE_MODULE[file_type]
+    modules = user.get("modules")  # legacy tokens have no claim: allowed, as in require_module
+    if modules is not None and module not in modules:
+        raise HTTPException(
+            status_code=403,
+            detail=f"The '{module}' module is not included in your ORBIC subscription",
+        )
+
+
+def _temp_path(file_key, filename) -> str:
+    """Path of an uploaded file. file_key and filename come from the client,
+    so only accept a UUID we issued and a known extension: anything else
+    could point outside the upload folder (the file is read, then deleted)."""
+    if not isinstance(file_key, str) or not _FILE_KEY_RE.match(file_key):
+        raise HTTPException(status_code=400, detail="Invalid file_key")
+    ext = os.path.splitext(filename or "")[1].lower() or ".xlsx"
+    if ext not in ALLOWED_EXTS:
+        raise HTTPException(status_code=400, detail="File must be .xlsx, .xls, or .csv")
+    return os.path.join(TEMP_UPLOAD_DIR, f"{file_key}{ext}")
 
 # Temp dir for files pending mapping confirmation
 TEMP_UPLOAD_DIR = os.path.join(tempfile.gettempdir(), "ameripower_uploads")
@@ -170,16 +215,16 @@ async def detect_columns(
     file: UploadFile = File(...),
     file_type: str = Query(..., description="AR_SHEET | PAYMENT_SHEET | BILLING_SHEET"),
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
-    if file_type not in FILE_TYPE_CONFIG:
-        raise HTTPException(status_code=400, detail=f"Unknown file_type: {file_type}")
-    if not file.filename.endswith((".xlsx", ".xls", ".csv")):
+    _require_file_type_access(user, file_type)
+    if not (file.filename or "").lower().endswith(ALLOWED_EXTS):
         raise HTTPException(status_code=400, detail="File must be .xlsx, .xls, or .csv")
 
     content = await file.read()
 
     try:
-        if file.filename.endswith(".csv"):
+        if file.filename.lower().endswith(".csv"):
             df_sample = pd.read_csv(io.BytesIO(content), nrows=5)
             df_full = pd.read_csv(io.BytesIO(content))
         else:
@@ -196,7 +241,7 @@ async def detect_columns(
     import uuid
 
     file_key = str(uuid.uuid4())
-    ext = os.path.splitext(file.filename)[1]
+    ext = os.path.splitext(file.filename)[1].lower()
     temp_path = os.path.join(TEMP_UPLOAD_DIR, f"{file_key}{ext}")
     with open(temp_path, "wb") as f:
         f.write(content)
@@ -247,12 +292,14 @@ async def detect_columns(
 async def save_mapping(
     payload: dict,
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
     file_type = payload.get("file_type")
     mapping = payload.get("mapping", {})
 
     if not file_type or file_type not in FILE_TYPE_CONFIG:
         raise HTTPException(status_code=400, detail="Invalid file_type")
+    _require_file_type_access(user, file_type)
     if not mapping:
         raise HTTPException(status_code=400, detail="Mapping cannot be empty")
 
@@ -260,11 +307,11 @@ async def save_mapping(
         text(
             """
             INSERT INTO column_mappings (file_type, mapping, mapped_by)
-            VALUES (:ft, :mapping, 'system')
-            ON DUPLICATE KEY UPDATE mapping = :mapping, updated_at = NOW()
+            VALUES (:ft, :mapping, :by)
+            ON DUPLICATE KEY UPDATE mapping = :mapping, mapped_by = :by, updated_at = NOW()
         """
         ),
-        {"ft": file_type, "mapping": json.dumps(mapping)},
+        {"ft": file_type, "mapping": json.dumps(mapping), "by": _actor(user)},
     )
     await db.commit()
     return {"status": "saved", "file_type": file_type}
@@ -280,6 +327,7 @@ async def save_mapping(
 async def commit_import(
     payload: dict,
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
 ):
     file_key = payload.get("file_key")
     file_type = payload.get("file_type")
@@ -291,6 +339,7 @@ async def commit_import(
         raise HTTPException(
             status_code=400, detail="file_key, file_type, and mapping are required"
         )
+    _require_file_type_access(user, file_type)
 
     # Validate required fields
     config = FILE_TYPE_CONFIG.get(file_type, {})
@@ -304,8 +353,8 @@ async def commit_import(
         )
 
     # Find temp file
-    ext = os.path.splitext(filename)[1] if filename else ".xlsx"
-    temp_path = os.path.join(TEMP_UPLOAD_DIR, f"{file_key}{ext}")
+    temp_path = _temp_path(file_key, filename)
+    ext = os.path.splitext(temp_path)[1]
     if not os.path.exists(temp_path):
         raise HTTPException(
             status_code=400,
@@ -328,18 +377,18 @@ async def commit_import(
             text(
                 """
                 INSERT INTO column_mappings (file_type, mapping, mapped_by)
-                VALUES (:ft, :mapping, 'system')
-                ON DUPLICATE KEY UPDATE mapping = :mapping, updated_at = NOW()
+                VALUES (:ft, :mapping, :by)
+                ON DUPLICATE KEY UPDATE mapping = :mapping, mapped_by = :by, updated_at = NOW()
             """
             ),
-            {"ft": file_type, "mapping": json.dumps(mapping)},
+            {"ft": file_type, "mapping": json.dumps(mapping), "by": _actor(user)},
         )
 
     # Apply mapping to rows
     mapped_rows = _apply_mapping(raw_rows, mapping, file_type)
 
     # Route to the appropriate processor
-    result = await _process(db, file_type, mapped_rows)
+    result = await _process(db, file_type, mapped_rows, _actor(user))
 
     # Cleanup temp file
     try:
@@ -402,21 +451,21 @@ def _apply_mapping(raw_rows: list, mapping: dict, file_type: str) -> list:
 # =============================================================================
 
 
-async def _process(db: AsyncSession, file_type: str, rows: list) -> dict:
+async def _process(db: AsyncSession, file_type: str, rows: list, actor: str) -> dict:
     if file_type == "AR_SHEET":
-        return await _process_ar_sheet(db, rows)
+        return await _process_ar_sheet(db, rows, actor)
     elif file_type == "PAYMENT_SHEET":
-        return await _process_payment_sheet(db, rows)
+        return await _process_payment_sheet(db, rows, actor)
     elif file_type == "BILLING_SHEET":
         return await _process_billing_sheet(db, rows)
     else:
         raise HTTPException(status_code=400, detail=f"No processor for {file_type}")
 
 
-async def _process_ar_sheet(db: AsyncSession, rows: list) -> dict:
+async def _process_ar_sheet(db: AsyncSession, rows: list, actor: str) -> dict:
     from controllers.collections import process_ar_import
 
-    stats = await process_ar_import(db, rows, "system")
+    stats = await process_ar_import(db, rows, actor)
     return {
         "file_type": "AR_SHEET",
         "status": "COMPLETED" if not stats["errors"] else "COMPLETED_WITH_ERRORS",
@@ -427,7 +476,7 @@ async def _process_ar_sheet(db: AsyncSession, rows: list) -> dict:
     }
 
 
-async def _process_payment_sheet(db: AsyncSession, rows: list) -> dict:
+async def _process_payment_sheet(db: AsyncSession, rows: list, actor: str) -> dict:
     from controllers.payment import post_payment, PaymentSource
     from datetime import date as dt
 
@@ -457,7 +506,7 @@ async def _process_payment_sheet(db: AsyncSession, rows: list) -> dict:
                 received_date=dt.today(),
                 method=row.get("method", "ACH").upper() or "ACH",
                 source=PaymentSource.PAYMENT_SHEET,
-                entered_by="system",
+                entered_by=actor,
                 account_number=row.get("account_number"),
                 reference_number=row.get("reference_number"),
             )
