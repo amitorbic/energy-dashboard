@@ -196,7 +196,11 @@ export default function PastDueDashboard() {
 
       {/* ── Summary cards ── */}
       {summary && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 mb-6">
+        // Column count follows the content area (a container query), not the
+        // screen: two sidebars eat ~450px, so lg:grid-cols-8 squeezed each
+        // card to ~85px on a laptop and cut off "$3,713,015.09".
+        <div className="@container mb-6">
+        <div className="grid grid-cols-2 @lg:grid-cols-4 @7xl:grid-cols-8 gap-3">
           {[
             {
               label: "Total accounts",
@@ -254,9 +258,10 @@ export default function PastDueDashboard() {
               <p className="text-xs mb-1 leading-tight" style={{ color: "var(--ct-text-muted)" }}>
                 {s.label}
               </p>
-              <p className="text-lg font-semibold" style={{ color: s.color }}>{s.value}</p>
+              <p className="text-lg font-semibold whitespace-nowrap" style={{ color: s.color }}>{s.value}</p>
             </div>
           ))}
+        </div>
         </div>
       )}
 
