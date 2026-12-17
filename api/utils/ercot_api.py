@@ -8,6 +8,7 @@ that proxy. Sign-in does not need it and goes direct.
 Never prints credentials or tokens.
 """
 import csv
+import datetime as dt
 import io
 import json
 import os
@@ -16,12 +17,18 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from zoneinfo import ZoneInfo
 
 TOKEN_URL = ("https://ercotb2c.b2clogin.com/ercotb2c.onmicrosoft.com/"
              "B2C_1_PUBAPI-ROPC-FLOW/oauth2/v2.0/token")
 CLIENT_ID = "fec253ea-0d06-4272-a5e6-b478baeecd70"
 ARCHIVE = "https://api.ercot.com/api/public-reports/archive/"
 PAUSE = 2.1   # seconds between requests, to stay under 30 a minute
+
+
+def central_today() -> dt.date:
+    """Today's date in ERCOT's time zone (publication times are Central), whatever the PC's clock says."""
+    return dt.datetime.now(ZoneInfo("America/Chicago")).date()
 
 
 def opener() -> urllib.request.OpenerDirector:

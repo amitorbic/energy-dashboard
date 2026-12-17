@@ -13,7 +13,7 @@ import urllib.parse
 import pymysql
 from dotenv import load_dotenv
 
-from utils.ercot_api import ErcotSession
+from utils.ercot_api import ErcotSession, central_today
 
 REPORT = "np3-565-cd"
 # table column -> CSV header (lower case, punctuation removed)
@@ -50,7 +50,7 @@ def parse(rows: list[dict], posted: str) -> list[tuple]:
 def main():
     load_dotenv()
     session = ErcotSession()
-    today = dt.date.today()
+    today = central_today()
     documents = session.documents(REPORT, (today - dt.timedelta(2)).isoformat())
     if not documents:
         raise SystemExit("ERROR: no publication in the last two days")
