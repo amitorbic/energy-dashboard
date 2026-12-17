@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import HTTPException, APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 from utils.database import get_db
@@ -115,6 +115,7 @@ async def portfolio_position(
     db: AsyncSession = Depends(get_db),
 ):
     from controllers.portfolio import get_position_data, get_forecast_data
+    from controllers.forecast_variants import VARIANT_TYPES, variant_forecast
 
     load_type = criteria.get("load_type", "ERCOT Shape Forecast")
 
@@ -123,28 +124,17 @@ async def portfolio_position(
         "Actual (Unadjusted)",
     ]
 
-    # Selectable on the frontend but not yet implemented — see
-    # docs/AMERIPOWER_RISK_PORTFOLIO_MD.md "Position Screen — Load Types Available"
-    UNIMPLEMENTED_FORECAST_TYPES = [
-        "Smoothed Forecast",
-        "Minimum Forecast",
-        "Maximum Forecast",
-        "Forecast Bands",
-        "What-If Forecast",
-    ]
-
     if load_type == "ERCOT Shape Forecast":
         return await get_forecast_data(criteria, db)
     elif load_type == "DNA Forecast":
         return await get_dna_forecast_data(criteria, db)
     elif load_type in ACTUAL_TYPES:
         return await get_position_data(criteria, db)
-    elif load_type in UNIMPLEMENTED_FORECAST_TYPES:
-        return {
-            "rows": [],
-            "hours": [],
-            "message": "This forecast type is not yet implemented",
-        }
+    elif load_type in VARIANT_TYPES:
+        try:
+            return await variant_forecast(load_type, criteria, db)
+        except (ValueError, KeyError) as err:
+            raise HTTPException(status_code=400, detail=str(err))
     else:
         return await get_forecast_data(criteria, db)
 

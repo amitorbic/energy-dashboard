@@ -477,40 +477,17 @@ export default function PortfolioHome() {
         {/* ── Forecast Tab ── */}
         {activeTab === "forecast" && (
           <div className="rounded-[var(--r-lg)] border p-6" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-semibold" style={{ color: "var(--ct-text-primary)" }}>
-                Load Forecast by Zone
-              </h3>
-              <div className="flex gap-2">
-                <Link href="/portfolio/forecast">
-                  <button className="px-3 py-1.5 text-xs rounded-[var(--r-lg)] hover:opacity-90"
-                    style={{ background: "var(--accent-light)", color: "var(--accent-light-on-solid)" }}>
-                    Full Forecast →
-                  </button>
-                </Link>
-              </div>
-            </div>
-            <p className="text-sm" style={{ color: "var(--ct-text-muted)" }}>
-              Detailed 5-method forecast available in the Forecast module.
-              Includes day-ahead, weekly, monthly and long-term views.
+            <h3 className="text-sm font-semibold mb-2" style={{ color: "var(--ct-text-primary)" }}>
+              Load Forecast by Zone
+            </h3>
+            <p className="text-sm mb-4" style={{ color: "var(--ct-text-muted)" }}>
+              Load forecasts are on the position screen, next to your hedges. Pick a load type there:
+              ERCOT Shape, DNA, Smoothed, Minimum, Maximum, Forecast Bands or What-If.
             </p>
-            <div className="mt-4 grid grid-cols-2 md:grid-cols-4 gap-3">
-              {[
-                "Base Pattern",
-                "Weather Adjusted",
-                "ERCOT Bias",
-                "Analog Day",
-              ].map((m) => (
-                <div
-                  key={m}
-                  className="rounded-[var(--r-md)] border p-3 text-center"
-                  style={{ borderColor: "var(--ct-border-default)" }}
-                >
-                  <p className="text-xs font-medium" style={{ color: "var(--ct-text-secondary)" }}>{m}</p>
-                  <p className="text-xs mt-1" style={{ color: "var(--ct-text-muted)" }}>Available</p>
-                </div>
-              ))}
-            </div>
+            <Link href="/portfolio/position" className="inline-block px-3 py-1.5 text-xs rounded-[var(--r-lg)] hover:opacity-90"
+              style={{ background: "var(--accent-light)", color: "var(--accent-light-on-solid)" }}>
+              Open position screen →
+            </Link>
           </div>
         )}
       </div>

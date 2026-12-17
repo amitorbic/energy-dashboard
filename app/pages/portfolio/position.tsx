@@ -23,6 +23,13 @@ interface PositionRow {
   type: "header" | "zone" | "supply" | "net" | "net_zone";
 }
 
+interface NewContract {
+  zone: string;
+  annual_mwh: string;
+  start_date: string;
+  end_date: string;
+}
+
 interface SelectionCriteria {
   from_date: string;
   from_he: number;
@@ -35,6 +42,11 @@ interface SelectionCriteria {
   sections: string[];
   loss_factors: "current" | "override";
   block_type: "7x8" | "7x16" | "5x16" | "7x24";
+  what_if?: {
+    load_change_pct?: string;
+    added?: NewContract[];
+    draft?: NewContract;
+  };
 }
 
 interface ZoneHourly {
@@ -111,6 +123,8 @@ const LOAD_TYPES = [
   "Actual (With Losses)",
   "Actual (Unadjusted)",
 ];
+// Hour Blocks shows one load line, so ranges and scenarios are not offered there
+const NO_HOUR_BLOCK_TYPES = ["Forecast Bands", "What-If Forecast"];
 const SECTIONS = [
   "Cost",
   "Imbalance Cost",
@@ -466,6 +480,59 @@ function LoadSelector({
   );
 }
 
+// ── What-If inputs ──────────────────────────────────────────────────────────────
+function WhatIfInputs({
+  value,
+  onChange,
+}: {
+  value: SelectionCriteria["what_if"];
+  onChange: (v: SelectionCriteria["what_if"]) => void;
+}) {
+  const added = value?.added?.[0] ?? value?.draft ?? { zone: ALL_ZONES[0], annual_mwh: "", start_date: "", end_date: "" };
+  const setAdded = (patch: Partial<typeof added>) => {
+    const next = { ...added, ...patch };
+    onChange({ ...value, added: next.annual_mwh ? [next] : [], draft: next });
+  };
+  const inputClass = "w-full border rounded-[var(--r-sm)] px-2 py-1 text-xs outline-none focus:border-[var(--accent-light)]";
+  const inputStyle = { background: "var(--ct-surface)", borderColor: "var(--ct-border-default)", color: "var(--ct-text-secondary)" };
+  const labelClass = "block text-xs space-y-0.5";
+
+  return (
+    <div className="mt-2 space-y-2" style={{ color: "var(--ct-text-muted)" }}>
+      <label className={labelClass}>
+        Change existing load by %
+        <input type="number" className={inputClass} style={inputStyle} placeholder="e.g. 5 or -10"
+          value={value?.load_change_pct ?? ""}
+          onChange={(e) => onChange({ ...value, load_change_pct: e.target.value })} />
+      </label>
+      <p className="text-xs font-semibold">Add a new contract</p>
+      <label className={labelClass}>
+        Annual MWh
+        <input type="number" min={0} className={inputClass} style={inputStyle}
+          value={added.annual_mwh} onChange={(e) => setAdded({ annual_mwh: e.target.value })} />
+      </label>
+      <label className={labelClass}>
+        Zone
+        <select className={inputClass} style={inputStyle} value={added.zone} onChange={(e) => setAdded({ zone: e.target.value })}>
+          {ALL_ZONES.map((z) => (
+            <option key={z} value={z}>{z}</option>
+          ))}
+        </select>
+      </label>
+      <label className={labelClass}>
+        Start date (blank = first day shown)
+        <input type="date" className={inputClass} style={inputStyle}
+          value={added.start_date} onChange={(e) => setAdded({ start_date: e.target.value })} />
+      </label>
+      <label className={labelClass}>
+        End date (blank = last day shown)
+        <input type="date" className={inputClass} style={inputStyle}
+          value={added.end_date} onChange={(e) => setAdded({ end_date: e.target.value })} />
+      </label>
+    </div>
+  );
+}
+
 // ── HourBlocksTab ───────────────────────────────────────────────────────────────
 function HourBlockBarChart({ rows, summary }: { rows: BlockHourRow[]; summary: HourBlocksSummary }) {
   const [chartType, setChartType] = useState<"bar" | "line">("bar");
@@ -649,7 +716,7 @@ function HourBlocksTab() {
               <p className="text-xs font-semibold uppercase tracking-wide border-b pb-1 mb-2" style={{ color: "var(--ct-text-secondary)", borderColor: "var(--ct-border-subtle)" }}>
                 Forecast Type
               </p>
-              {LOAD_TYPES.filter((lt) => !ACTUAL_LOAD_TYPES.includes(lt)).map((lt) => (
+              {LOAD_TYPES.filter((lt) => !ACTUAL_LOAD_TYPES.includes(lt) && !NO_HOUR_BLOCK_TYPES.includes(lt)).map((lt) => (
                 <button
                   key={lt}
                   onClick={() => setForecastType(lt)}
@@ -846,6 +913,7 @@ export default function PositionScreen() {
   const [loading, setLoading] = useState(false);
   const [showCriteria, setShowCriteria] = useState(true);
   const [ran, setRan] = useState(false);
+  const [notes, setNotes] = useState<string[]>([]);
   const [activeTab, setActiveTab] = useState<"position" | "hour_blocks">("position");
 
   // ── Actual load state ──────────────────────────────────────────────────────
@@ -868,12 +936,15 @@ export default function PositionScreen() {
       setRows(res.data.rows || []);
       setHours(res.data.hours || []);
       setDataAsOf(res.data.data_as_of ?? null);
-    } catch (e) {
+      setNotes(res.data.notes ?? []);
+    } catch (e: any) {
       console.error(e);
       const hrs = Array.from({ length: 24 }, (_, i) => i + 1);
       setHours(hrs);
       setRows(buildZeroRows(criteria.zones, hrs));
       setDataAsOf(null);
+      const detail = e?.response?.data?.detail;
+      setNotes([typeof detail === "string" ? detail : "Could not load the position. The zeros below are not real values."]);
     } finally {
       setLoading(false);
     }
@@ -956,6 +1027,7 @@ export default function PositionScreen() {
             </h1>
             <p className="text-xs mt-0.5" style={{ color: "var(--ct-text-muted)" }}>
               Forecast · Supply · Net Position
+              {" · Hourly and 15-min columns in MW, daily and monthly in MWh"}
             </p>
           </div>
           {activeTab === "position" && (
@@ -1256,6 +1328,12 @@ export default function PositionScreen() {
                       {lt}
                     </button>
                   ))}
+                  {criteria.load_type === "What-If Forecast" && (
+                    <WhatIfInputs
+                      value={criteria.what_if}
+                      onChange={(what_if) => setCriteria((c) => ({ ...c, what_if }))}
+                    />
+                  )}
                 </div>
 
                 <div>
@@ -1357,8 +1435,15 @@ export default function PositionScreen() {
         )}
 
         {activeTab === "position" && ran && !loading && (
-          <div className="flex justify-end">
+          <div className="flex flex-col items-end gap-1">
             <DataAsOfBadge dataAsOf={dataAsOf} />
+            {notes.length > 0 && (
+              <ul className="text-xs space-y-0.5" style={{ color: "var(--ct-text-secondary)" }}>
+                {notes.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
 
@@ -1373,7 +1458,7 @@ export default function PositionScreen() {
                       Name
                     </th>
                     <th className="text-right px-2 py-2 font-medium min-w-[80px]" style={{ color: "var(--ct-text-muted)" }}>
-                      Total
+                      Total MWh
                     </th>
                     {hours.map((h) => (
                       <th

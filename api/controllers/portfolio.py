@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Optional
 import sqlalchemy as sa
 from utils.unsynced_contracts import get_unsynced_summary
+from utils.company_shape import LEVEL_MAX_AGE
 from utils.zone_mapping import (
     weather_to_load,
     get_zone_mapping_from_db,
@@ -520,114 +521,16 @@ async def get_position_data(criteria: dict, db: AsyncSession):
 
             d += timedelta(days=1)
 
-    # ── Hedged supply ─────────────────────────────────────────────────────────
-    hedge_result = await db.execute(
-        text("""
-        SELECT zone, location, block_type, volume_mw
-        FROM   hedge_book
-        WHERE  delivery_start <= :end_date
-          AND  delivery_end   >= :start_date
-    """),
-        {"start_date": from_date, "end_date": through_date},
+    # ── Hedged supply and rows ────────────────────────────────────────────────
+    loc_supply = await _hedge_supply(
+        db, start, end, from_he, through_he, granularity, hours
     )
-    hedges = [dict(r) for r in hedge_result.mappings()]
-
-    all_locations = ALL_LOCATIONS
-
-    def hedge_mw_for_location(location, hour_idx):
-        he = (hour_idx % 24) + 1
-        total = 0.0
-        for h in hedges:
-            if h.get("location") != location:
-                continue
-            bt = h["block_type"]
-            if bt == "7x24":
-                total += float(h["volume_mw"])
-            elif bt in ("7x16", "5x16") and 7 <= he <= 22:
-                total += float(h["volume_mw"])
-            elif bt == "7x8" and (he <= 6 or he >= 23):
-                total += float(h["volume_mw"])
-        return total
-
-    loc_supply = {
-        loc: [hedge_mw_for_location(loc, i) for i in range(n)] for loc in all_locations
-    }
-    zone_supply = {
-        z: [loc_supply[f"HB_{z}"][i] + loc_supply[f"LZ_{z}"][i] for i in range(n)]
-        for z in zones
-    }
-    total_supply = [sum(zone_supply[z][i] for z in zones) for i in range(n)]
-    total_load = [sum(zone_load[z][i] for z in zones) for i in range(n)]
-
-    # ── Build rows ─────────────────────────────────────────────────────────────
-    rows = [
-        {
-            "name": "Net Position",
-            "total": round(sum(total_supply) - sum(total_load), 3),
-            "hours": [round(total_supply[i] - total_load[i], 3) for i in range(n)],
-            "type": "net",
-        },
-        {
-            "name": (
-                "Load (Unadjusted)"
-                if load_type == "Actual (Unadjusted)"
-                else "Load (With Losses)"
-            ),
-            "total": round(sum(total_load), 3),
-            "hours": [round(v, 3) for v in total_load],
-            "type": "header",
-        },
-        *[
-            {
-                "name": z,
-                "total": round(sum(zone_load[z]), 3),
-                "hours": [round(v, 3) for v in zone_load[z]],
-                "type": "zone",
-            }
-            for z in zones
-        ],
-        {
-            "name": "Net Supply",
-            "total": round(sum(total_supply), 3),
-            "hours": [round(v, 3) for v in total_supply],
-            "type": "supply",
-        },
-        *[
-            {
-                "name": f"HB_{z} Net Supply",
-                "total": round(sum(loc_supply[f"HB_{z}"]), 3),
-                "hours": [round(v, 3) for v in loc_supply[f"HB_{z}"]],
-                "type": "supply",
-            }
-            for z in zones
-        ],
-        *[
-            {
-                "name": f"LZ_{z} Net Supply",
-                "total": round(sum(loc_supply[f"LZ_{z}"]), 3),
-                "hours": [round(v, 3) for v in loc_supply[f"LZ_{z}"]],
-                "type": "supply",
-            }
-            for z in zones
-        ],
-        {
-            "name": "Net by Zone",
-            "total": round(sum(total_supply) - sum(total_load), 3),
-            "hours": [round(total_supply[i] - total_load[i], 3) for i in range(n)],
-            "type": "net",
-        },
-        *[
-            {
-                "name": f"{z} Net",
-                "total": round(sum(zone_supply[z]) - sum(zone_load[z]), 3),
-                "hours": [
-                    round(zone_supply[z][i] - zone_load[z][i], 3) for i in range(n)
-                ],
-                "type": "net_zone",
-            }
-            for z in zones
-        ],
-    ]
+    load_label = (
+        "Load (Unadjusted)"
+        if load_type == "Actual (Unadjusted)"
+        else "Load (With Losses)"
+    )
+    rows = _position_rows(zones, zone_load, loc_supply, load_label, granularity)
 
     return {"rows": rows, "hours": hours, "criteria": criteria}
 
@@ -791,6 +694,120 @@ def _as_date(v):
     return v.date() if isinstance(v, datetime) else v
 
 
+# ── Position grid: hedge supply and rows ──────────────────────────────────────
+# Units: hourly and 15-min columns are MW; daily and monthly columns are MWh.
+# Row totals are always MWh. Callers accumulate load in MWh per column.
+
+
+def _supply_by_location(
+    hedges, full_holidays, start, end, from_he, through_he, granularity, hours
+) -> dict[str, list[float]]:
+    """
+    Hedge supply per location, one value per grid column, in the column's unit.
+    A deal counts only on days inside its delivery dates and on hours inside
+    its own block.
+    """
+    supply = {loc: [0.0] * len(hours) for loc in ALL_LOCATIONS}
+    column = {label: i for i, label in enumerate(hours)}
+    pos = 0
+    d = start
+    while d <= end:
+        he_start = from_he if d == start else 1
+        he_end = through_he if d == end else 24
+        live = [
+            h
+            for h in hedges
+            if h.get("location") in supply
+            and _as_date(h["delivery_start"]) <= d <= _as_date(h["delivery_end"])
+        ]
+        for he in range(he_start, he_end + 1):
+            mw: dict[str, float] = {}
+            for h in live:
+                if _hour_in_block(d, he, h["block_type"], full_holidays):
+                    loc = h["location"]
+                    mw[loc] = mw.get(loc, 0.0) + float(h["volume_mw"])
+            if granularity == "fifteen_min":
+                for loc, v in mw.items():
+                    supply[loc][pos : pos + 4] = [v] * 4
+                pos += 4
+            elif granularity == "hourly":
+                for loc, v in mw.items():
+                    supply[loc][pos] = v
+                pos += 1
+            else:
+                # daily / monthly: MW held for one hour = MWh, summed per column
+                label = d.strftime("%m/%d" if granularity == "daily" else "%b %Y")
+                for loc, v in mw.items():
+                    supply[loc][column[label]] += v
+        d += timedelta(days=1)
+    return supply
+
+
+async def _hedge_supply(
+    db, start, end, from_he, through_he, granularity, hours
+) -> dict[str, list[float]]:
+    hedge_result = await db.execute(
+        text("""
+        SELECT location, block_type, volume_mw, delivery_start, delivery_end
+        FROM   hedge_book
+        WHERE  delivery_start <= :end_date
+          AND  delivery_end   >= :start_date
+    """),
+        {"start_date": str(start), "end_date": str(end)},
+    )
+    hedges = [dict(r) for r in hedge_result.mappings()]
+    holiday_result = await db.execute(
+        text("SELECT observed_date FROM ercot_holidays WHERE holiday_type = 'FULL'")
+    )
+    full_holidays = {_as_date(row[0]) for row in holiday_result.fetchall()}
+    return _supply_by_location(
+        hedges, full_holidays, start, end, from_he, through_he, granularity, hours
+    )
+
+
+def _position_rows(zones, zone_load, loc_supply, load_label, granularity) -> list[dict]:
+    """Build the position grid rows. zone_load is MWh per column."""
+    if granularity == "fifteen_min":
+        # MWh in a quarter hour -> MW
+        zone_load = {z: [v * 4 for v in zone_load[z]] for z in zones}
+    mwh_per_unit = 0.25 if granularity == "fifteen_min" else 1.0
+    n = len(zone_load[zones[0]]) if zones else 0
+
+    zone_supply = {
+        z: [loc_supply[f"HB_{z}"][i] + loc_supply[f"LZ_{z}"][i] for i in range(n)]
+        for z in zones
+    }
+    total_supply = [sum(zone_supply[z][i] for z in zones) for i in range(n)]
+    total_load = [sum(zone_load[z][i] for z in zones) for i in range(n)]
+    net = [total_supply[i] - total_load[i] for i in range(n)]
+
+    def row(name, values, row_type):
+        return {
+            "name": name,
+            "total": round(sum(values) * mwh_per_unit, 3),
+            "hours": [round(v, 3) for v in values],
+            "type": row_type,
+        }
+
+    return [
+        row("Net Position", net, "net"),
+        row(load_label, total_load, "header"),
+        *[row(z, zone_load[z], "zone") for z in zones],
+        row("Net Supply", total_supply, "supply"),
+        *[row(f"HB_{z} Net Supply", loc_supply[f"HB_{z}"], "supply") for z in zones],
+        *[row(f"LZ_{z} Net Supply", loc_supply[f"LZ_{z}"], "supply") for z in zones],
+        row("Net by Zone", net, "net"),
+        *[
+            row(
+                f"{z} Net",
+                [zone_supply[z][i] - zone_load[z][i] for i in range(n)],
+                "net_zone",
+            )
+            for z in zones
+        ],
+    ]
+
+
 def _zone_annual_mwh_by_day(contracts, zones, start, end) -> dict:
     """
     contracts: (load_zone, annual_kwh, start_date or None, end_date) per meter.
@@ -823,7 +840,93 @@ def _zone_annual_mwh_by_day(contracts, zones, start, end) -> dict:
     return out
 
 
-async def get_forecast_data(criteria: dict, db: AsyncSession) -> dict:
+async def _model_load_by_hour(db: AsyncSession, start, end, stat: str) -> dict:
+    """
+    {(delivery_date, he): {load_zone: MW}} from ERCOT's by-model forecast (ercot_lfc_model,
+    migration 058), newest publication per hour. stat: "avg", "min" or "max" across the
+    models, taken zone by zone. Empty when the table is missing or has nothing current.
+    """
+    weather = ("coast", "east", "far_west", "north", "north_central", "south_central", "southern", "west")
+    try:
+        result = await db.execute(
+            text(f"""
+            SELECT delivery_date, hour_ending, publish_date, publish_time, {", ".join(weather)}
+            FROM   ercot_lfc_model
+            WHERE  delivery_date BETWEEN :start_date AND :end_date
+              AND  publish_date >= CURDATE() - INTERVAL 1 DAY
+            ORDER  BY delivery_date, hour_ending, publish_date DESC, publish_time DESC
+        """),
+            {"start_date": str(start), "end_date": str(end)},
+        )
+        rows = result.mappings().fetchall()
+    except Exception:
+        return {}
+
+    newest: dict = {}
+    models: dict = {}
+    for row in rows:
+        key = (row["delivery_date"], int(row["hour_ending"]))
+        published = (row["publish_date"], row["publish_time"])
+        if newest.setdefault(key, published) != published:
+            continue
+        zones = {z: 0.0 for z in get_load_zones()}
+        for col in weather:
+            zone = weather_to_load(col)
+            if zone in zones:
+                zones[zone] += float(row[col] or 0)
+        models.setdefault(key, []).append(zones)
+
+    pick = {"min": min, "max": max, "avg": lambda v: sum(v) / len(v)}[stat]
+    return {key: {z: pick([m[z] for m in per_model]) for z in get_load_zones()}
+            for key, per_model in models.items()}
+
+
+async def _weather_year_ratios(db: AsyncSession) -> dict:
+    """
+    {(load_zone, month, he): (mildest, hottest)} from ERCOT actuals: each full past year's
+    average for that month and hour, relative to that year's annual average (so growth
+    drops out), divided by the all-year mean. Used beyond the 7-day model forecast.
+    """
+    weather = ("coast", "east", "far_west", "north", "north_central", "south_central", "southern", "west")
+    result = await db.execute(
+        text(f"""
+        SELECT YEAR(oper_date), MONTH(oper_date), hour_ending, COUNT(*),
+               {", ".join(f"AVG({c})" for c in weather)}
+        FROM   ercot_load_history
+        WHERE  dst_flag IS NULL AND hour_ending BETWEEN 1 AND 24
+        GROUP  BY YEAR(oper_date), MONTH(oper_date), hour_ending
+    """)
+    )
+    cells: dict = {}
+    rows_in_year: dict = {}
+    for row in result.fetchall():
+        year, month, he, count = (int(v) for v in row[:4])
+        zones = {z: 0.0 for z in get_load_zones()}
+        for col, value in zip(weather, row[4:]):
+            zone = weather_to_load(col)
+            if zone in zones:
+                zones[zone] += float(value or 0)
+        cells[(year, month, he)] = zones
+        rows_in_year[year] = rows_in_year.get(year, 0) + count
+
+    by_key: dict = {}
+    for year in [y for y, n in rows_in_year.items() if n >= 8700]:
+        for zone in get_load_zones():
+            values = {k: z[zone] for k, z in cells.items() if k[0] == year}
+            annual = sum(values.values()) / len(values)
+            if not annual:
+                continue
+            for (_y, month, he), v in values.items():
+                by_key.setdefault((zone, month, he), []).append(v / annual)
+    out = {}
+    for key, values in by_key.items():
+        mean = sum(values) / len(values)
+        if mean:
+            out[key] = (min(values) / mean, max(values) / mean)
+    return out
+
+
+async def get_forecast_data(criteria: dict, db: AsyncSession, stat: str = "avg") -> dict:
     """
     ERCOT shape-based forecast for position screen.
     Returns same structure as get_position_data for seamless integration.
@@ -939,36 +1042,31 @@ async def get_forecast_data(criteria: dict, db: AsyncSession) -> dict:
     # ── Step 4b: Layer 4 — 7-Day Override from ercot_lfc_history ─────────────
     from utils.zone_mapping import DB_COL_TO_ZONE
 
+    # One publication per hour, never an average of several: the newest day's
+    # pre-7 AM one if there is one, otherwise the newest.
     lfc_result = await db.execute(
         text("""
-            SELECT delivery_date, hour_ending,
-                   AVG(coast) as coast,
-                   AVG(east) as east,
-                   AVG(far_west) as far_west,
-                   AVG(north) as north,
-                   AVG(north_central) as north_central,
-                   AVG(south_central) as south_central,
-                   AVG(southern) as southern,
-                   AVG(west) as west,
-                   AVG(system_total) as system_total
+            SELECT delivery_date, hour_ending, coast, east, far_west, north,
+                   north_central, south_central, southern, west, system_total
             FROM ercot_lfc_history
             WHERE delivery_date BETWEEN :start_date AND :end_date
               AND publish_date >= CURDATE() - INTERVAL 1 DAY
-            GROUP BY delivery_date, hour_ending
-            ORDER BY delivery_date, hour_ending
+            ORDER BY delivery_date, hour_ending, publish_date DESC,
+                     (publish_time < '07:00:00') DESC, publish_time DESC
         """),
         {"start_date": str(start), "end_date": str(end)},
     )
     lfc_rows = lfc_result.mappings().fetchall()
 
-    # Keep only the most-recent publish per (delivery_date, hour_ending)
     lfc_by_date_hour: dict[tuple, dict] = {}
     for row in lfc_rows:
         key = (row["delivery_date"], int(row["hour_ending"]))
         if key not in lfc_by_date_hour:
             lfc_by_date_hour[key] = row
 
-    lfc_override_dates = {dh[0] for dh in lfc_by_date_hour.keys()}
+    model_load = await _model_load_by_hour(db, start, end, stat)
+    weather_ratios = await _weather_year_ratios(db) if stat != "avg" else {}
+    lfc_override_dates = {dh[0] for dh in lfc_by_date_hour} | {dh[0] for dh in model_load}
 
     # ERCOT zone annual totals (for customer_share = zone_annual_mwh / ercot_zone_annual_mwh)
     gf_result = await db.execute(
@@ -1000,6 +1098,24 @@ async def get_forecast_data(criteria: dict, db: AsyncSession) -> dict:
             rep_shape[(row[0], int(row[1]), int(row[2]), int(row[3]))] = float(row[4])
     except Exception:
         rep_shape = {}
+
+    # Volume level from recent settled load (rep_load_level, migration 057).
+    # Missing table or a stale level leaves the shape at 1.0.
+    rep_level: dict[str, float] = {}
+    try:
+        level_result = await db.execute(
+            text("""
+            SELECT zone, level
+            FROM   rep_load_level
+            WHERE  rep_id = :rep_id
+              AND  window_to >= CURDATE() - INTERVAL :max_age DAY
+        """),
+            {"rep_id": "default", "max_age": LEVEL_MAX_AGE},
+        )
+        for row in level_result.fetchall():
+            rep_level[row[0]] = float(row[1])
+    except Exception:
+        rep_level = {}
 
     def lfc_load_by_zone(row) -> dict[str, float]:
         """Group ercot_lfc_history weather-zone columns into load zones."""
@@ -1033,20 +1149,22 @@ async def get_forecast_data(criteria: dict, db: AsyncSession) -> dict:
                 hourly_mwh = None
 
                 if use_lfc_for_date:
-                    lfc_row = lfc_by_date_hour.get((d, he))
-                    if lfc_row is not None:
-                        lfc_zone_mw = lfc_load_by_zone(lfc_row).get(zone, 0.0)
+                    # by-model forecast first; ERCOT's single published one otherwise
+                    ercot_mw = model_load.get((d, he))
+                    if ercot_mw is None and (d, he) in lfc_by_date_hour:
+                        ercot_mw = lfc_load_by_zone(lfc_by_date_hour[(d, he)])
+                    if ercot_mw is not None:
+                        lfc_zone_mw = ercot_mw.get(zone, 0.0)
                         share = rep_shape.get((zone, d.month, d.weekday(), he))
                         if share is not None:
                             # Hourly REP load shape (rep_load_shape)
-                            hourly_mwh = lfc_zone_mw * share
+                            hourly_mwh = lfc_zone_mw * share * rep_level.get(zone, 1.0)
                         else:
                             # Fallback to flat share if no shape available
                             ercot_zone_total = ercot_zone_annual_mwh.get(zone, 0.0)
                             if ercot_zone_total:
                                 customer_share = annual_mwh / ercot_zone_total
                                 hourly_mwh = lfc_zone_mw * customer_share
-                                print(f"DEBUG Layer4 date={d} zone=HOUSTON lfc_zone_mw={lfc_zone_mw} customer_share={customer_share} hourly_mwh={hourly_mwh}")
 
                 if hourly_mwh is None:
                     key = (str(d), he, zone)
@@ -1058,6 +1176,9 @@ async def get_forecast_data(criteria: dict, db: AsyncSession) -> dict:
 
                     # hourly_mwh = annual × monthly_shape × daily_shape × hourly_shape
                     hourly_mwh = annual_mwh * monthly_shape * daily_shape * hourly_shape
+                    ratios = weather_ratios.get((zone, d.month, he))
+                    if ratios:
+                        hourly_mwh *= ratios[0] if stat == "min" else ratios[1]
 
                 if granularity == "fifteen_min":
                     # 15-min = hourly / 4
@@ -1091,110 +1212,11 @@ async def get_forecast_data(criteria: dict, db: AsyncSession) -> dict:
 
         d += timedelta(days=1)
 
-    # ── Step 5: Hedged supply (same as get_position_data) ─────────────────────
-    hedge_result = await db.execute(
-        text("""
-        SELECT zone, location, block_type, volume_mw
-        FROM   hedge_book
-        WHERE  delivery_start <= :end_date
-          AND  delivery_end   >= :start_date
-    """),
-        {"start_date": from_date, "end_date": through_date},
+    # ── Hedged supply and rows ────────────────────────────────────────────────
+    loc_supply = await _hedge_supply(
+        db, start, end, from_he, through_he, granularity, hours
     )
-    hedges = [dict(r) for r in hedge_result.mappings()]
-
-    all_locations = ALL_LOCATIONS
-
-    def hedge_mw_for_location(location, hour_idx):
-        he = (hour_idx % 24) + 1
-        total = 0.0
-        for h in hedges:
-            if h.get("location") != location:
-                continue
-            bt = h["block_type"]
-            if bt == "7x24":
-                total += float(h["volume_mw"])
-            elif bt in ("7x16", "5x16") and 7 <= he <= 22:
-                total += float(h["volume_mw"])
-            elif bt == "7x8" and (he <= 6 or he >= 23):
-                total += float(h["volume_mw"])
-        return total
-
-    loc_supply = {
-        loc: [hedge_mw_for_location(loc, i) for i in range(n)] for loc in all_locations
-    }
-    zone_supply = {
-        z: [loc_supply[f"HB_{z}"][i] + loc_supply[f"LZ_{z}"][i] for i in range(n)]
-        for z in zones
-    }
-    total_supply = [sum(zone_supply[z][i] for z in zones) for i in range(n)]
-    total_load = [sum(zone_load[z][i] for z in zones) for i in range(n)]
-
-    # ── Step 6: Build rows ────────────────────────────────────────────────────
-    rows = [
-        {
-            "name": "Net Position",
-            "total": round(sum(total_supply) - sum(total_load), 3),
-            "hours": [round(total_supply[i] - total_load[i], 3) for i in range(n)],
-            "type": "net",
-        },
-        {
-            "name": "Load (Forecast)",
-            "total": round(sum(total_load), 3),
-            "hours": [round(v, 3) for v in total_load],
-            "type": "header",
-        },
-        *[
-            {
-                "name": z,
-                "total": round(sum(zone_load[z]), 3),
-                "hours": [round(v, 3) for v in zone_load[z]],
-                "type": "zone",
-            }
-            for z in zones
-        ],
-        {
-            "name": "Net Supply",
-            "total": round(sum(total_supply), 3),
-            "hours": [round(v, 3) for v in total_supply],
-            "type": "supply",
-        },
-        *[
-            {
-                "name": f"HB_{z} Net Supply",
-                "total": round(sum(loc_supply[f"HB_{z}"]), 3),
-                "hours": [round(v, 3) for v in loc_supply[f"HB_{z}"]],
-                "type": "supply",
-            }
-            for z in zones
-        ],
-        *[
-            {
-                "name": f"LZ_{z} Net Supply",
-                "total": round(sum(loc_supply[f"LZ_{z}"]), 3),
-                "hours": [round(v, 3) for v in loc_supply[f"LZ_{z}"]],
-                "type": "supply",
-            }
-            for z in zones
-        ],
-        {
-            "name": "Net by Zone",
-            "total": round(sum(total_supply) - sum(total_load), 3),
-            "hours": [round(total_supply[i] - total_load[i], 3) for i in range(n)],
-            "type": "net",
-        },
-        *[
-            {
-                "name": f"{z} Net",
-                "total": round(sum(zone_supply[z]) - sum(zone_load[z]), 3),
-                "hours": [
-                    round(zone_supply[z][i] - zone_load[z][i], 3) for i in range(n)
-                ],
-                "type": "net_zone",
-            }
-            for z in zones
-        ],
-    ]
+    rows = _position_rows(zones, zone_load, loc_supply, "Load (Forecast)", granularity)
 
     from utils.reference_freshness import get_freshness
 
@@ -1375,110 +1397,11 @@ async def get_dna_forecast_data(criteria: dict, db: AsyncSession) -> dict:
 
         d += timedelta(days=1)
 
-    # ── Step 6: Hedged supply ─────────────────────────────────────────────────
-    hedge_result = await db.execute(
-        text("""
-        SELECT zone, location, block_type, volume_mw
-        FROM   hedge_book
-        WHERE  delivery_start <= :end_date
-          AND  delivery_end   >= :start_date
-    """),
-        {"start_date": from_date, "end_date": through_date},
+    # ── Hedged supply and rows ────────────────────────────────────────────────
+    loc_supply = await _hedge_supply(
+        db, start, end, from_he, through_he, granularity, hours
     )
-    hedges = [dict(r) for r in hedge_result.mappings()]
-
-    all_locations = ALL_LOCATIONS
-
-    def hedge_mw_for_location(location, hour_idx):
-        he = (hour_idx % 24) + 1
-        total = 0.0
-        for h in hedges:
-            if h.get("location") != location:
-                continue
-            bt = h["block_type"]
-            if bt == "7x24":
-                total += float(h["volume_mw"])
-            elif bt in ("7x16", "5x16") and 7 <= he <= 22:
-                total += float(h["volume_mw"])
-            elif bt == "7x8" and (he <= 6 or he >= 23):
-                total += float(h["volume_mw"])
-        return total
-
-    loc_supply = {
-        loc: [hedge_mw_for_location(loc, i) for i in range(n)] for loc in all_locations
-    }
-    zone_supply = {
-        z: [loc_supply[f"HB_{z}"][i] + loc_supply[f"LZ_{z}"][i] for i in range(n)]
-        for z in zones
-    }
-    total_supply = [sum(zone_supply[z][i] for z in zones) for i in range(n)]
-    total_load = [sum(zone_load[z][i] for z in zones) for i in range(n)]
-
-    # ── Step 7: Build rows ────────────────────────────────────────────────────
-    rows = [
-        {
-            "name": "Net Position",
-            "total": round(sum(total_supply) - sum(total_load), 3),
-            "hours": [round(total_supply[i] - total_load[i], 3) for i in range(n)],
-            "type": "net",
-        },
-        {
-            "name": "Load (DNA Forecast)",
-            "total": round(sum(total_load), 3),
-            "hours": [round(v, 3) for v in total_load],
-            "type": "header",
-        },
-        *[
-            {
-                "name": z,
-                "total": round(sum(zone_load[z]), 3),
-                "hours": [round(v, 3) for v in zone_load[z]],
-                "type": "zone",
-            }
-            for z in zones
-        ],
-        {
-            "name": "Net Supply",
-            "total": round(sum(total_supply), 3),
-            "hours": [round(v, 3) for v in total_supply],
-            "type": "supply",
-        },
-        *[
-            {
-                "name": f"HB_{z} Net Supply",
-                "total": round(sum(loc_supply[f"HB_{z}"]), 3),
-                "hours": [round(v, 3) for v in loc_supply[f"HB_{z}"]],
-                "type": "supply",
-            }
-            for z in zones
-        ],
-        *[
-            {
-                "name": f"LZ_{z} Net Supply",
-                "total": round(sum(loc_supply[f"LZ_{z}"]), 3),
-                "hours": [round(v, 3) for v in loc_supply[f"LZ_{z}"]],
-                "type": "supply",
-            }
-            for z in zones
-        ],
-        {
-            "name": "Net by Zone",
-            "total": round(sum(total_supply) - sum(total_load), 3),
-            "hours": [round(total_supply[i] - total_load[i], 3) for i in range(n)],
-            "type": "net",
-        },
-        *[
-            {
-                "name": f"{z} Net",
-                "total": round(sum(zone_supply[z]) - sum(zone_load[z]), 3),
-                "hours": [
-                    round(zone_supply[z][i] - zone_load[z][i], 3) for i in range(n)
-                ],
-                "type": "net_zone",
-            }
-            for z in zones
-        ],
-    ]
+    rows = _position_rows(zones, zone_load, loc_supply, "Load (DNA Forecast)", granularity)
 
     from utils.reference_freshness import get_freshness
 
@@ -1590,12 +1513,19 @@ async def get_hour_blocks_data(criteria: dict, db: AsyncSession) -> dict:
     elif load_type == "Forecast" and forecast_type in (
         "ERCOT Shape Forecast",
         "DNA Forecast",
+        "Smoothed Forecast",
+        "Minimum Forecast",
+        "Maximum Forecast",
     ):
-        forecast_fn = (
-            get_dna_forecast_data
-            if forecast_type == "DNA Forecast"
-            else get_forecast_data
-        )
+        if forecast_type == "DNA Forecast":
+            forecast_fn = get_dna_forecast_data
+        elif forecast_type == "ERCOT Shape Forecast":
+            forecast_fn = get_forecast_data
+        else:
+            from functools import partial
+            from controllers.forecast_variants import variant_forecast
+
+            forecast_fn = partial(variant_forecast, forecast_type)
         forecast_result = await forecast_fn(
             {
                 **criteria,
@@ -1618,8 +1548,7 @@ async def get_hour_blocks_data(criteria: dict, db: AsyncSession) -> dict:
                 zone_load[(d, he)] = sum(r["hours"][idx] for r in zone_rows)
                 idx += 1
             d += timedelta(days=1)
-    # else: other forecast types (Smoothed, Min/Max, Bands, What-If) not yet
-    # implemented for Hour Blocks — zone_load stays empty and reads back as 0
+    # else: Forecast Bands and What-If are not offered in Hour Blocks — zone_load stays empty and reads back as 0
 
     # ── Step 3: All hedge deals overlapping the range (any block type) ───────
     hedge_result = await db.execute(

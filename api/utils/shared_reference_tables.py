@@ -56,6 +56,12 @@ SHARED_REFERENCE_TABLES: list[SharedTable] = [
         has_live_trigger=True,
     ),
     SharedTable(
+        name="ercot_lfc_model",
+        dedup_keys=("delivery_date", "hour_ending", "model", "publish_date", "publish_time"),
+        source_script="pull_ercot_model_forecast.py",
+        has_live_trigger=False,
+    ),
+    SharedTable(
         name="ercot_load_history",
         dedup_keys=("oper_date", "hour_ending", "dst_flag"),
         source_script="ingest_load.py",
