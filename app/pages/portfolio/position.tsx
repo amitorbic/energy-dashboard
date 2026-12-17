@@ -1466,7 +1466,7 @@ export default function PositionScreen() {
                         className="text-right px-2 py-2 font-medium min-w-[70px]"
                         style={{ color: "var(--ct-text-muted)" }}
                       >
-                        HE{String(h).padStart(2, "0")}
+                        {typeof h === "number" ? `HE${String(h).padStart(2, "0")}` : h}
                       </th>
                     ))}
                   </tr>
