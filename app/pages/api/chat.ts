@@ -165,24 +165,14 @@ const tools: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "get_ercot_forecast",
       description:
-        "Get the ERCOT shape load forecast for the ORBIC portfolio. Returns load projections by zone and horizon.",
+        "Get the typical ERCOT load by month for the portfolio's active zones: average peak-hour (HE07-22) and off-peak MW, plus a high-case (p90) peak figure, built from historical weekday load patterns. This is a historical pattern summary, not a weather-driven or hour-by-hour forecast; for hourly/daily load forecasts and net position, direct the user to the Position screen.",
       parameters: {
         type: "object",
         properties: {
           zone: {
             type: "string",
-            enum: ["HOUSTON", "NORTH", "SOUTH", "WEST"],
-            description: "ERCOT zone to filter by. Omit for all zones.",
-          },
-          method: {
-            type: "string",
-            enum: ["base", "weather", "bias", "analog", "composite"],
-            description: "Forecast method. Defaults to composite.",
-          },
-          horizon: {
-            type: "string",
-            enum: ["monthly", "weekly", "daily"],
-            description: "Forecast granularity. Defaults to monthly.",
+            enum: ["COAST", "NORTH", "SOUTH", "WEST"],
+            description: "Portfolio zone to filter by. Omit for all zones.",
           },
         },
       },
@@ -425,8 +415,6 @@ async function executeTool(
     case "get_ercot_forecast": {
       const params = new URLSearchParams();
       if (args.zone) params.set("zone", String(args.zone));
-      params.set("method", String(args.method ?? "composite"));
-      params.set("horizon", String(args.horizon ?? "monthly"));
       return get(`/api/portfolio/forecast?${params}`);
     }
 
