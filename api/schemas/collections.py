@@ -121,6 +121,28 @@ class CollectionsAccountUpdate(BaseModel):
     notes: Optional[str] = None
 
 
+class DnpRequestSummary(BaseModel):
+    """The account's most recent DNP-notice request, so the account page can
+    say "waiting for approval", "denied" or "expired" instead of only
+    erroring when someone queues another one."""
+
+    id: int
+    # PENDING | APPROVED | DENIED | EXPIRED | CANCELLED. A PENDING row past
+    # its expires_at is reported as EXPIRED: it can no longer be approved.
+    status: str
+    reason: Optional[str] = None
+    requested_by: str
+    requested_at: Optional[datetime] = None  # server_default NOW(): server local time
+    expires_at: datetime
+    reviewed_by: Optional[str] = None
+    reviewed_at: Optional[datetime] = None
+    reviewer_notes: Optional[str] = None
+
+    @field_serializer("expires_at", "reviewed_at")
+    def _utc_fields(self, v: Optional[datetime]):
+        return _as_utc(v)
+
+
 class CollectionsAccountResponse(BaseModel):
     id: int
     customer_name: str
@@ -155,6 +177,8 @@ class CollectionsAccountResponse(BaseModel):
     flag_reason: Optional[str]
     dnp_notice_sent_at: Optional[datetime]
     dnp_eligible_after: Optional[date]
+    dnp_executed_at: Optional[datetime] = None
+    dnp_executed_by: Optional[str] = None
     assigned_to: Optional[str]
     priority: str
     demand_letter_type: str
@@ -162,8 +186,10 @@ class CollectionsAccountResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     resolved_at: Optional[datetime]
+    # Filled only by GET /accounts/{id}; None elsewhere.
+    latest_dnp_request: Optional[DnpRequestSummary] = None
 
-    @field_serializer("dnp_notice_sent_at", "resolved_at")
+    @field_serializer("dnp_notice_sent_at", "resolved_at", "dnp_executed_at")
     def _utc_fields(self, v: Optional[datetime]):
         return _as_utc(v)
 
@@ -379,6 +405,8 @@ class DNPExecuteRequest(BaseModel):
     # Ignored: the executor is taken from the caller's login token. Kept
     # optional so existing clients that still send it don't 422.
     executed_by: Optional[str] = None
+    # Required in practice: execute_dnp refuses a blank note, since this is
+    # the audit record of how the disconnect was carried out.
     notes: Optional[str] = None
 
 

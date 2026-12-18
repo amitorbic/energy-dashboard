@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/router";
+import Link from "next/link";
 import PastDueLayout from "../../components/PastDueLayout";
 import api from "../../utils/api";
 import { apiErrorMessage } from "../../utils/apiError";
@@ -39,12 +40,27 @@ interface Account {
   flag_reason: string | null;
   dnp_notice_sent_at: string | null;
   dnp_eligible_after: string | null;
+  dnp_executed_at: string | null;
+  dnp_executed_by: string | null;
+  latest_dnp_request: DnpRequest | null;
   assigned_to: string | null;
   priority: string;
   demand_letter_type: string;
   created_at: string;
   updated_at: string;
   resolved_at: string | null;
+}
+
+interface DnpRequest {
+  id: number;
+  status: "PENDING" | "APPROVED" | "DENIED" | "EXPIRED" | "CANCELLED";
+  reason: string | null;
+  requested_by: string;
+  requested_at: string | null;
+  expires_at: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+  reviewer_notes: string | null;
 }
 
 interface TimelineEntry {
@@ -296,6 +312,214 @@ function NoteModal({
   );
 }
 
+// ── DNP panel ─────────────────────────────────────────────────────────────────
+// Shows one state at a time: disconnected → notice running → ready to record
+// the disconnect → request waiting for approval → queue a new request.
+
+/** "2026-12-28" → local date (new Date() would read it as UTC midnight and
+ *  show the previous day in US time zones). */
+const parseDay = (d: string) => {
+  const [y, m, day] = d.slice(0, 10).split("-").map(Number);
+  return new Date(y, m - 1, day);
+};
+const dayText = (d: string) => parseDay(d).toLocaleDateString();
+const todayStart = () => {
+  const n = new Date();
+  return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+};
+const timeLeft = (iso: string) => {
+  const ms = new Date(iso).getTime() - Date.now();
+  if (ms <= 0) return "expired";
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor((ms % 3_600_000) / 60_000);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+};
+
+function DnpPanel({ account, onChanged }: { account: Account; onChanged: () => void }) {
+  const [reason, setReason] = useState("");
+  const [notes, setNotes] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const req = account.latest_dnp_request;
+
+  const box = (tone: "amber" | "info" | "danger", children: React.ReactNode) => (
+    <div
+      className="rounded-[var(--r-md)] border p-3 space-y-2 text-xs"
+      style={{
+        background: `var(--${tone === "info" ? "info" : tone === "danger" ? "danger" : "amber"}-light-tint)`,
+        borderColor: `var(--${tone === "info" ? "info" : tone === "danger" ? "danger" : "amber"}-light-tint)`,
+        color: `var(--${tone === "info" ? "info" : tone === "danger" ? "danger" : "amber"}-light)`,
+      }}
+    >
+      {children}
+    </div>
+  );
+  const errLine = err && <p style={{ color: "var(--danger-light)" }}>{err}</p>;
+  const inputCls =
+    "w-full rounded-[var(--r-sm)] border px-2 py-1.5 text-xs outline-none focus:border-[var(--accent-light)]";
+
+  const queue = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.post(`/collections/accounts/${account.id}/dnp-notice`, { reason: reason.trim() });
+      setReason("");
+      onChanged();
+    } catch (e) {
+      setErr(apiErrorMessage(e, "Failed to queue DNP notice"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const execute = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.post(`/collections/accounts/${account.id}/dnp-execute`, {
+        confirmed: true,
+        notes: notes.trim(),
+      });
+      onChanged();
+    } catch (e) {
+      setErr(apiErrorMessage(e, "Failed to record the disconnect"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // 1. Already disconnected
+  if (account.is_dnp_active) {
+    return box(
+      "danger",
+      <>
+        <p className="font-medium">Disconnected (DNP)</p>
+        <p>
+          {account.dnp_executed_at
+            ? `Recorded ${new Date(account.dnp_executed_at).toLocaleString()}`
+            : "Recorded"}
+          {account.dnp_executed_by ? ` by ${account.dnp_executed_by}` : ""}.
+        </p>
+      </>,
+    );
+  }
+
+  // 2/3. Notice issued: waiting out the PUC period, then ready to record
+  if (account.dnp_notice_sent_at && account.dnp_eligible_after) {
+    const eligible = parseDay(account.dnp_eligible_after);
+    const daysLeft = Math.round((eligible.getTime() - todayStart().getTime()) / 86_400_000);
+    if (daysLeft > 0) {
+      return box(
+        "info",
+        <>
+          <p className="font-medium">DNP notice issued</p>
+          <p>
+            Sent {new Date(account.dnp_notice_sent_at).toLocaleDateString()}. PUC notice period
+            runs until <strong>{dayText(account.dnp_eligible_after)}</strong> ({daysLeft} day
+            {daysLeft === 1 ? "" : "s"} left). The disconnect can be recorded from that date.
+          </p>
+        </>,
+      );
+    }
+    return box(
+      "danger",
+      <>
+        <p className="font-medium">Notice period over — disconnect allowed</p>
+        <p>
+          Place the disconnect order with the TDSP, then record it here. This marks the
+          account disconnected and moves it to DNP Active; it does not contact the TDSP.
+        </p>
+        <textarea
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          rows={2}
+          placeholder="TDSP order / reference number, who placed it…"
+          className={inputCls}
+          style={{ borderColor: "var(--danger-light)", color: "var(--ct-text-primary)" }}
+        />
+        <label className="flex items-start gap-2" style={{ color: "var(--ct-text-secondary)" }}>
+          <input
+            type="checkbox"
+            checked={confirmed}
+            onChange={(e) => setConfirmed(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span>
+            I confirm the disconnect order was placed for ESIID {account.esiid}. This
+            can&apos;t be undone from here.
+          </span>
+        </label>
+        {errLine}
+        <button
+          onClick={execute}
+          disabled={!notes.trim() || !confirmed || busy}
+          className="w-full py-1.5 rounded-[var(--r-sm)] font-medium disabled:opacity-40"
+          style={{ background: "var(--danger-light)", color: "var(--ct-surface)" }}
+        >
+          {busy ? "Recording…" : "Record disconnect (DNP)"}
+        </button>
+      </>,
+    );
+  }
+
+  // 4. A request is waiting for approval
+  if (req?.status === "PENDING") {
+    return box(
+      "amber",
+      <>
+        <p className="font-medium">DNP notice waiting for approval</p>
+        <p>
+          Requested by {req.requested_by}
+          {req.requested_at ? ` on ${new Date(req.requested_at).toLocaleDateString()}` : ""}.
+          Expires in {timeLeft(req.expires_at)}.
+        </p>
+        {req.reason && <p style={{ color: "var(--ct-text-secondary)" }}>“{req.reason}”</p>}
+        <Link href="/past-due/approvals" className="underline font-medium">
+          Open approval queue →
+        </Link>
+      </>,
+    );
+  }
+
+  // 5. Nothing in progress: queue a request (showing why the last one ended)
+  return box(
+    "amber",
+    <>
+      <p className="font-medium">Queue DNP notice</p>
+      <p>Goes to the approval queue. The PUC 10-day clock starts when it is approved.</p>
+      {req?.status === "DENIED" && (
+        <p style={{ color: "var(--ct-text-secondary)" }}>
+          Last request was denied by {req.reviewed_by ?? "a reviewer"}
+          {req.reviewer_notes ? `: “${req.reviewer_notes}”` : "."}
+        </p>
+      )}
+      {req?.status === "EXPIRED" && (
+        <p style={{ color: "var(--ct-text-secondary)" }}>
+          Last request expired on {new Date(req.expires_at).toLocaleDateString()} without a
+          decision.
+        </p>
+      )}
+      <input
+        value={reason}
+        onChange={(e) => setReason(e.target.value)}
+        placeholder="Reason for DNP..."
+        className={inputCls}
+        style={{ borderColor: "var(--amber-light)", color: "var(--ct-text-primary)" }}
+      />
+      {errLine}
+      <button
+        onClick={queue}
+        disabled={!reason.trim() || busy}
+        className="w-full py-1.5 rounded-[var(--r-sm)] font-medium disabled:opacity-40 transition-colors"
+        style={{ background: "var(--accent-light)", color: "var(--accent-light-on-solid)" }}
+      >
+        {busy ? "Queuing..." : "Queue DNP notice"}
+      </button>
+    </>,
+  );
+}
+
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
 export default function AccountDetailPage() {
@@ -308,10 +532,6 @@ export default function AccountDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [showStage, setShowStage] = useState(false);
   const [showNote, setShowNote] = useState(false);
-  const [dnpReason, setDnpReason] = useState("");
-  const [dnpLoading, setDnpLoading] = useState(false);
-  const [dnpSent, setDnpSent] = useState(false);
-  const [dnpError, setDnpError] = useState<string | null>(null);
 
   const fetchData = async () => {
     if (!id) return;
@@ -334,21 +554,6 @@ export default function AccountDetailPage() {
   useEffect(() => {
     fetchData();
   }, [id]);
-
-  const handleDNPNotice = async () => {
-    if (!dnpReason.trim() || !account) return;
-    setDnpLoading(true);
-    setDnpError(null);
-    try {
-      await api.post(`/collections/accounts/${account.id}/dnp-notice`, { reason: dnpReason });
-      setDnpSent(true);
-      fetchData();
-    } catch (err) {
-      setDnpError(apiErrorMessage(err, "Failed to queue DNP notice"));
-    } finally {
-      setDnpLoading(false);
-    }
-  };
 
   if (loading)
     return (
@@ -584,52 +789,9 @@ export default function AccountDetailPage() {
                 Change stage
               </button>
 
-              {/* DNP Notice — active track only */}
-              {account.track === "ACTIVE" && !account.is_dnp_active && !account.is_paid && !account.dnp_notice_sent_at && (
-                <div className="rounded-[var(--r-md)] border p-3 space-y-2" style={{ borderColor: "var(--amber-light-tint)", background: "var(--amber-light-tint)" }}>
-                  <p className="text-xs font-medium" style={{ color: "var(--amber-light)" }}>
-                    Queue DNP Notice
-                  </p>
-                  <p className="text-xs" style={{ color: "var(--amber-light)" }}>
-                    Goes to approval queue. The PUC 10-day clock starts when it is approved.
-                  </p>
-                  {dnpSent ? (
-                    <p className="text-xs font-medium" style={{ color: "var(--success-light)" }}>
-                      ✓ Queued for approval
-                    </p>
-                  ) : (
-                    <>
-                      <input
-                        value={dnpReason}
-                        onChange={(e) => setDnpReason(e.target.value)}
-                        placeholder="Reason for DNP..."
-                        className="w-full rounded-[var(--r-sm)] border px-2 py-1.5 text-xs outline-none focus:border-[var(--accent-light)]"
-                        style={{ borderColor: "var(--amber-light)", color: "var(--ct-text-primary)" }}
-                      />
-                      {dnpError && (
-                        <p className="text-xs" style={{ color: "var(--danger-light)" }}>{dnpError}</p>
-                      )}
-                      <button
-                        onClick={handleDNPNotice}
-                        disabled={!dnpReason.trim() || dnpLoading}
-                        className="w-full py-1.5 text-xs rounded-[var(--r-sm)] font-medium disabled:opacity-40 transition-colors"
-                        style={{ background: "var(--accent-light)", color: "var(--accent-light-on-solid)" }}
-                      >
-                        {dnpLoading ? "Queuing..." : "Queue DNP notice"}
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {/* DNP eligible info */}
-              {account.dnp_eligible_after && (
-                <div className="rounded-[var(--r-md)] border p-2 text-xs" style={{ background: "var(--info-light-tint)", borderColor: "var(--info-light-tint)", color: "var(--info-light)" }}>
-                  DNP eligible after:{" "}
-                  <strong>
-                    {new Date(account.dnp_eligible_after).toLocaleDateString()}
-                  </strong>
-                </div>
+              {/* DNP — active track only */}
+              {account.track === "ACTIVE" && !account.is_paid && (
+                <DnpPanel account={account} onChanged={fetchData} />
               )}
 
               {/* ETF actions */}

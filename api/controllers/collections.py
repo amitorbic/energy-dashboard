@@ -414,6 +414,40 @@ async def _apply_approved_dnp_notice(
     )
 
 
+async def get_latest_dnp_request(
+    db: AsyncSession, account_id: int
+) -> Optional[dict]:
+    """Most recent SEND_DNP_NOTICE request for an account, shaped for
+    DnpRequestSummary (None if there has never been one)."""
+    req = (
+        await db.execute(
+            select(CollectionsApprovalQueue)
+            .where(
+                CollectionsApprovalQueue.account_id == account_id,
+                CollectionsApprovalQueue.action_type == ApprovalActionType.SEND_DNP_NOTICE,
+            )
+            .order_by(CollectionsApprovalQueue.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if req is None:
+        return None
+    status = _val(req.status)
+    if status == ApprovalStatus.PENDING.value and req.expires_at <= datetime.utcnow():
+        status = ApprovalStatus.EXPIRED.value
+    return {
+        "id": req.id,
+        "status": status,
+        "reason": (req.case_data or {}).get("reason"),
+        "requested_by": req.created_by,
+        "requested_at": req.created_at,
+        "expires_at": req.expires_at,
+        "reviewed_by": req.reviewed_by,
+        "reviewed_at": req.reviewed_at,
+        "reviewer_notes": req.reviewer_notes,
+    }
+
+
 async def execute_dnp(
     db: AsyncSession,
     account_id: int,
@@ -423,7 +457,17 @@ async def execute_dnp(
     """
     Execute DNP — HUMAN ONLY. Requires an approved, issued DNP notice and the
     full PUC notice period to have elapsed.
+
+    This records the disconnect on the account; it does not send anything to
+    the TDSP. Staff place the disconnect order with the TDSP themselves and
+    note how (order / reference number) in `notes`, which is required.
     """
+    if not (notes or "").strip():
+        raise CollectionsRuleViolation(
+            "Enter a note on how the disconnect was carried out "
+            "(e.g. TDSP order or reference number)."
+        )
+    notes = notes.strip()
     account = await _require_account(db, account_id)
 
     if account.is_dnp_active:
@@ -460,7 +504,7 @@ async def execute_dnp(
         actor_name=executed_by,
         event_type=EventType.DNP_EXECUTED,
         subject="DNP executed — power temporarily disconnected",
-        body=notes or "DNP executed by staff.",
+        body=notes,
         metadata={
             "executed_by": executed_by,
             "date": str(date.today()),

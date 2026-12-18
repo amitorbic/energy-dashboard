@@ -41,6 +41,7 @@ from schemas.collections import (
     CollectionsDashboardSummary,
     DNPNoticeRequest,
     DNPExecuteRequest,
+    DnpRequestSummary,
     DemandLetterRequest,
     ETFDetailResponse,
     ETFNegotiationUpdate,
@@ -56,6 +57,7 @@ from controllers.collections import (
     change_stage,
     send_dnp_notice,
     execute_dnp,
+    get_latest_dnp_request,
     get_pending_approvals,
     review_approval,
     get_timeline,
@@ -160,7 +162,11 @@ async def get_collections_account(
     account = await get_account(db, account_id)
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
-    return account
+    result = CollectionsAccountResponse.model_validate(account)
+    latest = await get_latest_dnp_request(db, account_id)
+    if latest:
+        result.latest_dnp_request = DnpRequestSummary(**latest)
+    return result
 
 
 @router.get("/accounts/esiid/{esiid}", response_model=CollectionsAccountResponse)
