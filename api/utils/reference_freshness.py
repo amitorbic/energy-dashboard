@@ -18,6 +18,50 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
+async def get_latest_publication(db: AsyncSession, sources: list[tuple]) -> dict:
+    """
+    How current the data the forecast actually read is, taken from the data
+    itself rather than from reference_sync_state (which only records the
+    server-to-server sync and stays empty when ERCOT is pulled from elsewhere).
+
+    sources: [(table, date_column, time_column or None), ...]
+    Returns the same shape as get_freshness. data_as_of is the OLDEST of the
+    newest publications among the tables that have any rows; a table that is
+    missing or empty is reported as null and left out of that minimum.
+    """
+    import datetime as dt
+
+    out, stamps = {}, []
+    for table, date_col, time_col in sources:
+        try:
+            result = await db.execute(
+                text(f"SELECT MAX({date_col}) FROM {table}")
+                if not time_col
+                else text(
+                    f"SELECT {date_col}, MAX({time_col}) FROM {table} "
+                    f"WHERE {date_col} = (SELECT MAX({date_col}) FROM {table}) "
+                    f"GROUP BY {date_col}"
+                )
+            )
+            row = result.fetchone()
+        except Exception:
+            row = None
+        stamp = None
+        if row and row[0] is not None:
+            day = row[0]
+            if isinstance(day, dt.datetime):
+                stamp = day
+            else:
+                clock = row[1] if len(row) > 1 and row[1] is not None else dt.timedelta(0)
+                if isinstance(clock, dt.time):
+                    clock = dt.timedelta(hours=clock.hour, minutes=clock.minute, seconds=clock.second)
+                stamp = dt.datetime.combine(day, dt.time()) + clock
+        out[table] = {"last_updated": stamp.isoformat() if stamp else None}
+        if stamp:
+            stamps.append(stamp)
+    return {"data_as_of": min(stamps).isoformat() if stamps else None, "sources": out}
+
+
 async def get_freshness(db: AsyncSession, tables: list[str]) -> dict:
     """
     Returns:

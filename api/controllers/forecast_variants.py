@@ -87,7 +87,7 @@ async def _respond(criteria, db, base, load, label, notes=()):
     labels, columns = grid(load, start, end, from_he, through_he, granularity)
     supply = await _hedge_supply(db, start, end, from_he, through_he, granularity, labels)
     rows = _position_rows(zones, columns, supply, label, granularity)
-    return {**base, "rows": rows, "hours": labels, "criteria": criteria, "notes": list(notes)}
+    return {**base, "rows": rows, "hours": labels, "criteria": criteria, "notes": list(base.get("notes", [])) + list(notes)}
 
 
 async def _wide_days(db: AsyncSession, start: date, end: date):

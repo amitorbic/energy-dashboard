@@ -1218,14 +1218,38 @@ async def get_forecast_data(criteria: dict, db: AsyncSession, stat: str = "avg")
     )
     rows = _position_rows(zones, zone_load, loc_supply, "Load (Forecast)", granularity)
 
-    from utils.reference_freshness import get_freshness
+    from utils.reference_freshness import get_latest_publication
 
-    freshness = await get_freshness(db, ["ercot_shape_loadzone", "ercot_lfc_history"])
+    # Freshness is read from the data itself: the newest ERCOT load-forecast publication.
+    freshness = await get_latest_publication(
+        db,
+        [("ercot_lfc_history", "publish_date", None), ("ercot_lfc_model", "publish_date", "publish_time")],
+    )
+
+    shape_notes: list[str] = []
+    try:
+        meta = (await db.execute(text(
+            "SELECT MIN(built_from), MAX(built_to), COUNT(*) FROM rep_load_shape WHERE rep_id = 'default'"
+        ))).fetchone()
+    except Exception:
+        meta = None
+    if meta and meta[2]:
+        shape_notes.append(
+            f"Load shape: this company's own settled load ({meta[0]} to {meta[1]})"
+            + ("" if rep_level else "; volume level not refreshed recently, so the shape is applied at 1.0")
+            + "."
+        )
+    else:
+        shape_notes.append(
+            "Load shape: no company-specific shape has been built yet, so the ERCOT-wide shape "
+            "is used. Load the company's settled load history to get its own shape."
+        )
 
     return {
         "rows": rows,
         "hours": hours,
         "criteria": criteria,
+        "notes": shape_notes,
         "zone_annual_mwh": zone_annual_mwh,  # for debug/display
         "active_contracts": len([r for r in contracts if True]),  # count
         "data_as_of": freshness["data_as_of"],
@@ -1327,7 +1351,40 @@ async def get_dna_forecast_data(criteria: dict, db: AsyncSession) -> dict:
         ercot_annual[(int(row[0]), row[1])] = float(row[2] or 0)
 
     # ── Step 4: Calculate customer_share per year per load zone ──────────────
-    # customer_share = portfolio_annual_mwh / ercot_year_total
+    # customer_share = portfolio_annual_mwh / ercot_year_total.
+    # The portfolio size comes from the live contracts (same source as the ERCOT Shape
+    # forecast, evaluated on the first day of each year in the window) so the two load types
+    # describe the same portfolio. portfolio_load_annual is only the fallback for a year the
+    # contracts don't cover; it can lag the contracts and made DNA read far too low.
+    contract_annual: dict[tuple, float] = {}
+    try:
+        crow = await db.execute(
+            text("""
+           SELECT load_zone, annual_kwh, NULL AS start_date, forecast_end_date
+           FROM   customer_forecast_dates
+           WHERE  load_zone IS NOT NULL AND annual_kwh IS NOT NULL
+             AND  forecast_end_date >= :window_start
+           UNION ALL
+           SELECT load_zone, annual_kwh, forecast_start_date, forecast_end_date
+           FROM   future_forecast_dates
+           WHERE  load_zone IS NOT NULL AND annual_kwh IS NOT NULL
+             AND  forecast_start_date <= :window_end AND forecast_end_date >= :window_start
+        """),
+            {"window_start": str(start), "window_end": str(end)},
+        )
+        contract_rows = [
+            (r[0], float(r[1] or 0), _as_date(r[2]), _as_date(r[3])) for r in crow.fetchall()
+        ]
+        for year in forecast_years:
+            day = max(start, date(year, 1, 1))
+            by_day = _zone_annual_mwh_by_day(contract_rows, zones, day, day)
+            for zone, mwh in by_day.get(day, {}).items():
+                contract_annual[(year, zone)] = mwh
+    except Exception:
+        contract_annual = {}
+    for key, mwh in contract_annual.items():
+        portfolio_annual[key] = mwh
+
     customer_share: dict[tuple, float] = {}
     for year in forecast_years:
         for zone in zones:
@@ -1403,9 +1460,9 @@ async def get_dna_forecast_data(criteria: dict, db: AsyncSession) -> dict:
     )
     rows = _position_rows(zones, zone_load, loc_supply, "Load (DNA Forecast)", granularity)
 
-    from utils.reference_freshness import get_freshness
+    from utils.reference_freshness import get_latest_publication
 
-    freshness = await get_freshness(db, ["ercot_load_history"])
+    freshness = await get_latest_publication(db, [("ercot_load_history", "oper_date", None)])
 
     return {
         "rows": rows,

@@ -6,8 +6,8 @@ scores itself GREEN / YELLOW / RED and the result is upserted into
 forecast_checkpoints (one row per checkpoint_id per run_date).
 
 Checkpoint 1 — 7-Day Mirror Test
-  Our ERCOT Shape forecast (portfolio_load_annual x ercot_shape_loadzone)
-  vs the LFC-scaled forecast (ercot_lfc_history x customer_share) for the
+  Our ERCOT Shape forecast (live-contract MWh x ercot_shape_loadzone)
+  vs the LFC-scaled forecast (ercot_lfc_history x customer_share, same live-contract MWh) for the
   next 7 days — the same two branches Layer 4 in get_forecast_data()
   chooses between. Large disagreement between them means one of the two
   inputs has drifted.
@@ -110,6 +110,33 @@ def grade(score: float, green_max: float, yellow_max: float) -> str:
     return "RED"
 
 
+async def live_contract_mwh_by_zone(conn, on_day: date) -> dict:
+    """
+    Annual MWh per load zone of the contracts live on `on_day` -- the same portfolio size the
+    Position screen's forecast uses (customer_forecast_dates + future_forecast_dates), not the
+    pre-built portfolio_load_annual table, which can lag the contracts.
+    """
+    out: dict = {}
+    async with conn.cursor() as cur:
+        await cur.execute(
+            """
+            SELECT load_zone, SUM(annual_kwh) / 1000.0 FROM (
+                SELECT load_zone, annual_kwh FROM customer_forecast_dates
+                WHERE  load_zone IS NOT NULL AND annual_kwh IS NOT NULL
+                  AND  forecast_end_date >= %s
+                UNION ALL
+                SELECT load_zone, annual_kwh FROM future_forecast_dates
+                WHERE  load_zone IS NOT NULL AND annual_kwh IS NOT NULL
+                  AND  forecast_start_date <= %s AND forecast_end_date >= %s
+            ) c GROUP BY load_zone
+            """,
+            (on_day, on_day, on_day),
+        )
+        for zone, mwh in await cur.fetchall():
+            out[zone] = to_float(mwh)
+    return out
+
+
 # ── Checkpoint 1 — 7-Day Mirror Test ────────────────────────────────────────
 async def checkpoint_1_mirror_test(conn) -> dict:
     zones = get_load_zones()
@@ -117,12 +144,7 @@ async def checkpoint_1_mirror_test(conn) -> dict:
     start, end = today, today + timedelta(days=7)
     year = today.year
 
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT load_zone, annual_mwh FROM portfolio_load_annual WHERE year = %s",
-            (year,),
-        )
-        portfolio_annual = {r[0]: to_float(r[1]) for r in await cur.fetchall()}
+    portfolio_annual = await live_contract_mwh_by_zone(conn, today)
 
     async with conn.cursor() as cur:
         await cur.execute(
@@ -392,10 +414,7 @@ async def checkpoint_3_energy_balance(conn) -> dict:
 
 # ── Checkpoint 4 — Portfolio Ratio Check ────────────────────────────────────
 async def checkpoint_4_portfolio_ratio(conn) -> dict:
-    async with conn.cursor() as cur:
-        await cur.execute("SELECT SUM(annual_kwh) FROM customer_forecast_dates")
-        row = await cur.fetchone()
-        current_portfolio_mwh = to_float(row[0]) / 1000.0 if row and row[0] is not None else 0.0
+    current_portfolio_mwh = sum((await live_contract_mwh_by_zone(conn, date.today())).values())
 
     async with conn.cursor() as cur:
         await cur.execute(
