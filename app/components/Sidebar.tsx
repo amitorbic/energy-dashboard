@@ -184,16 +184,22 @@ export function findProductsForPath(pathname: string): ModuleKey[] {
 interface Props {
   user: User | null;
   onLogout: () => void;
+  /** Phones only: the menu is a drawer, closed until asked for. */
+  open?: boolean;
+  onClose?: () => void;
 }
 
-export default function Sidebar({ user, onLogout }: Props) {
+export default function Sidebar({ user, onLogout, open = false, onClose }: Props) {
   const router = useRouter();
   const isAdmin = user?.role === "1";
   const tester = user?.role === "9";
 
   return (
+    <>
+    {open && <div className="md:hidden fixed inset-0 z-40 bg-black/50" onClick={onClose} aria-hidden />}
     <nav
-      className="w-[232px] shrink-0 sticky top-0 flex flex-col h-screen overflow-y-auto"
+      id="main-menu"
+      className={`w-[232px] shrink-0 flex-col overflow-y-auto md:flex md:sticky md:top-0 md:h-screen max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-50 max-md:pt-4 ${open ? "flex" : "hidden"}`}
       style={{
         background: "var(--sb-canvas)",
         borderRight: "1px solid var(--sb-border-strong)",
@@ -203,6 +209,7 @@ export default function Sidebar({ user, onLogout }: Props) {
     >
       <Link
         href="/"
+        onClick={onClose}
         className="flex items-center gap-2.5 px-4 pb-3.5 mb-1.5 shrink-0"
         style={{ borderBottom: "1px solid var(--sb-border-subtle)" }}
       >
@@ -267,7 +274,7 @@ export default function Sidebar({ user, onLogout }: Props) {
                   )}
                 </>
               );
-              const className = "flex items-center gap-2 px-4 py-[6.5px] text-[12.5px] border-l-2";
+              const className = "flex items-center gap-2 px-4 py-[6.5px] max-md:py-2.5 text-[12.5px] border-l-2";
               const style = active
                 ? {
                     background: "var(--accent-dark-tint)",
@@ -287,7 +294,7 @@ export default function Sidebar({ user, onLogout }: Props) {
                 );
               }
               return (
-                <Link key={item.href} href={item.href} className={className} style={style}>
+                <Link key={item.href} href={item.href} onClick={onClose} className={className} style={style}>
                   {content}
                 </Link>
               );
@@ -304,7 +311,7 @@ export default function Sidebar({ user, onLogout }: Props) {
           <div style={{ color: "var(--sb-text-secondary)" }}>{user.username}</div>
           <button
             onClick={onLogout}
-            className="mt-1.5 text-[11px] transition-colors"
+            className="mt-1.5 text-[11px] max-md:py-2 max-md:text-sm transition-colors"
             style={{ color: "var(--sb-text-muted)" }}
           >
             Log out
@@ -312,5 +319,6 @@ export default function Sidebar({ user, onLogout }: Props) {
         </div>
       )}
     </nav>
+    </>
   );
 }

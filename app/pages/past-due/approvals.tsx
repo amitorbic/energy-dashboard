@@ -339,7 +339,7 @@ export default function ApprovalsPage() {
         </div>
       )}
 
-      <div className="flex items-center justify-between mb-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
         <div className="flex items-center gap-3">
           <button
             onClick={() => router.push("/past-due")}
@@ -357,7 +357,7 @@ export default function ApprovalsPage() {
             {total} pending
           </span>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <select
             value={riskFilter}
             onChange={(e) => setRiskFilter(e.target.value)}

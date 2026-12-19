@@ -45,9 +45,9 @@ export default function PastDueLayout({ children, title }: Props) {
 
   return (
     <Layout title={title}>
-      <div className="flex gap-0 -mx-6 -mt-6 min-h-full">
+      <div className="flex flex-col md:flex-row gap-0 -mx-6 -mt-6 min-h-full">
         <SectionNav links={LINKS} title="Past Due Portal" />
-        <div className="flex-1 p-6 min-w-0">{children}</div>
+        <div className="flex-1 p-4 md:p-6 min-w-0">{children}</div>
       </div>
     </Layout>
   );

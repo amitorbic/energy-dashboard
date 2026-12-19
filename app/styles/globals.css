@@ -66,3 +66,56 @@
 
   --shadow-content: 0 16px 40px rgba(16, 23, 40, 0.14);
 }
+
+/* Phone sizes (below Tailwind's md). Outside any layer, so it wins over utilities. */
+@media (max-width: 767px) {
+  /* iOS zooms the whole page when a focused field is under 16px */
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  /* A table as a list of cards: each cell sits under (or beside) its column name */
+  table.stack-on-phone,
+  .stack-on-phone > tbody,
+  .stack-on-phone > tfoot,
+  .stack-on-phone > tbody > tr,
+  .stack-on-phone > tfoot > tr,
+  .stack-on-phone > tbody > tr > td,
+  .stack-on-phone > tfoot > tr > td {
+    display: block;
+    width: 100%;
+    max-width: none;
+  }
+  .stack-on-phone > thead,
+  .stack-on-phone > * > tr > td:empty {
+    display: none;
+  }
+  .stack-on-phone > * > tr {
+    padding-block: 10px;
+    border-color: var(--ct-border-default);
+  }
+  .stack-on-phone > * > tr > td {
+    padding: 3px 0;
+    border: 0;
+    text-align: left;
+    font-size: 13px;
+  }
+  .stack-on-phone > * > tr > td > div {
+    min-width: 0;
+    max-width: none;
+  }
+  .stack-on-phone > * > tr > td[data-short] {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .stack-on-phone > * > tr > td[data-short]::before {
+    content: attr(data-label);
+    color: var(--ct-text-muted);
+  }
+  .stack-on-phone > * > tr > td button {
+    padding: 8px 12px;
+  }
+}

@@ -272,7 +272,7 @@ export default function PastDueDashboard() {
             <p className="text-sm font-medium" style={{ color: "var(--ct-text-secondary)" }}>Aging breakdown</p>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs">
+            <table className="stack-on-phone w-full text-xs">
               <thead>
                 <tr className="uppercase tracking-wide" style={{ color: "var(--ct-text-muted)" }}>
                   <th className="text-left py-1 pr-6 font-medium">Track</th>
@@ -296,22 +296,22 @@ export default function PastDueDashboard() {
                     <td className="py-2 pr-6 font-medium" style={{ color: "var(--ct-text-secondary)" }}>
                       {row.track}
                     </td>
-                    <td className="py-2 pr-4 text-right" style={{ color: "var(--info-light)" }}>
+                    <td data-short data-label="1–30 days" className="py-2 pr-4 text-right" style={{ color: "var(--info-light)" }}>
                       {fmt(row.bucket_1_30)}
                     </td>
-                    <td className="py-2 pr-4 text-right" style={{ color: "var(--amber-light)" }}>
+                    <td data-short data-label="31–60 days" className="py-2 pr-4 text-right" style={{ color: "var(--amber-light)" }}>
                       {fmt(row.bucket_31_60)}
                     </td>
-                    <td className="py-2 pr-4 text-right" style={{ color: "var(--amber-light)" }}>
+                    <td data-short data-label="61–90 days" className="py-2 pr-4 text-right" style={{ color: "var(--amber-light)" }}>
                       {fmt(row.bucket_61_90)}
                     </td>
-                    <td className="py-2 pr-4 text-right" style={{ color: "var(--danger-light)" }}>
+                    <td data-short data-label="91–120 days" className="py-2 pr-4 text-right" style={{ color: "var(--danger-light)" }}>
                       {fmt(row.bucket_91_120)}
                     </td>
-                    <td className="py-2 pr-4 text-right font-medium" style={{ color: "var(--danger-light)" }}>
+                    <td data-short data-label="120+ days" className="py-2 pr-4 text-right font-medium" style={{ color: "var(--danger-light)" }}>
                       {fmt(row.bucket_120_plus)}
                     </td>
-                    <td className="py-2 pr-4 text-right font-semibold" style={{ color: "var(--ct-text-primary)" }}>
+                    <td data-short data-label="Total" className="py-2 pr-4 text-right font-semibold" style={{ color: "var(--ct-text-primary)" }}>
                       {fmt(row.total_due)}
                     </td>
                   </tr>
@@ -325,7 +325,7 @@ export default function PastDueDashboard() {
       {/* ── Filters + tabs ── */}
       <div className="rounded-[var(--r-lg)] border px-5 py-4 mb-4" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
         {/* Track tabs */}
-        <div className="flex gap-1 mb-4 border-b -mx-5 px-5" style={{ borderColor: "var(--ct-border-default)" }}>
+        <div className="flex max-md:flex-wrap gap-1 mb-4 border-b -mx-5 px-5" style={{ borderColor: "var(--ct-border-default)" }}>
           {(["ALL", "ACTIVE", "INACTIVE"] as const).map((t) => (
             <button
               key={t}
@@ -338,7 +338,7 @@ export default function PastDueDashboard() {
                   { shallow: true },
                 );
               }}
-              className="px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors"
+              className="px-4 max-md:px-2 py-2 text-sm font-medium border-b-2 -mb-px transition-colors"
               style={activeTab === t
                 ? { borderColor: "var(--accent-light)", color: "var(--accent-light)" }
                 : { borderColor: "transparent", color: "var(--ct-text-muted)" }}
@@ -455,7 +455,7 @@ export default function PastDueDashboard() {
       {/* ── Account table ── */}
       <div className="rounded-[var(--r-lg)] border overflow-hidden" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+          <table className="stack-on-phone w-full text-sm">
             <thead>
               <tr className="border-b text-xs uppercase tracking-wide" style={{ background: "var(--ct-surface-hover)", borderColor: "var(--ct-border-default)", color: "var(--ct-text-muted)" }}>
                 <th className="text-left px-4 py-3 font-medium">Customer</th>
@@ -498,20 +498,20 @@ export default function PastDueDashboard() {
                     <tr
                       key={a.id}
                       onClick={() => router.push(`/past-due/${a.id}`)}
-                      className="cursor-pointer transition-colors hover:bg-[var(--accent-light-tint)]"
+                      className="cursor-pointer max-md:px-4 transition-colors hover:bg-[var(--accent-light-tint)]"
                     >
                       <td className="px-4 py-3">
-                        <p className="font-medium truncate max-w-[180px]" style={{ color: "var(--ct-text-primary)" }}>
+                        <p className="font-medium truncate md:max-w-[180px]" style={{ color: "var(--ct-text-primary)" }}>
                           {a.customer_name}
                         </p>
                         <p className="text-xs" style={{ color: "var(--ct-text-muted)" }}>
                           {a.account_number}
                         </p>
                       </td>
-                      <td className="px-4 py-3 text-xs font-mono" style={{ color: "var(--ct-text-muted)" }}>
+                      <td data-short data-label="ESIID" className="px-4 py-3 text-xs font-mono" style={{ color: "var(--ct-text-muted)" }}>
                         {a.esiid}
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-short data-label="Track" className="px-4 py-3">
                         <span
                           className="px-2 py-0.5 rounded-[var(--r-sm)] text-xs font-medium"
                           style={{ background: "var(--accent-light-tint)", color: "var(--accent-light)" }}
@@ -519,7 +519,7 @@ export default function PastDueDashboard() {
                           {a.track}
                         </span>
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-short data-label="Stage" className="px-4 py-3">
                         <span
                           className="px-2 py-0.5 rounded-[var(--r-sm)] text-xs font-medium"
                           style={stageTone}
@@ -527,13 +527,13 @@ export default function PastDueDashboard() {
                           {STAGE_LABEL[a.stage] || a.stage}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-right font-semibold" style={{ color: "var(--ct-text-primary)" }}>
+                      <td data-short data-label="Total due" className="px-4 py-3 text-right font-semibold" style={{ color: "var(--ct-text-primary)" }}>
                         {fmt(a.total_due)}
                       </td>
-                      <td className="px-4 py-3 text-right" style={{ color: "var(--ct-text-secondary)" }}>
+                      <td data-short data-label="Usage" className="px-4 py-3 text-right" style={{ color: "var(--ct-text-secondary)" }}>
                         {fmt(a.usage_balance)}
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td data-short data-label="ETF" className="px-4 py-3 text-right">
                         {a.etf_amount > 0 ? (
                           <span
                             style={{
@@ -555,12 +555,12 @@ export default function PastDueDashboard() {
                           <span style={{ color: "var(--ct-text-muted)" }}>—</span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-right">
+                      <td data-short data-label="Days" className="px-4 py-3 text-right">
                         <span className="font-medium" style={{ color: daysColor }}>
                           {a.days_overdue}
                         </span>
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-short data-label="Tier" className="px-4 py-3">
                         <span
                           className="px-2 py-0.5 rounded-[var(--r-sm)] text-xs font-medium"
                           style={tierTone}
@@ -568,10 +568,10 @@ export default function PastDueDashboard() {
                           {a.delinquency_tier}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-xs max-w-[120px] truncate" style={{ color: "var(--ct-text-secondary)" }}>
+                      <td data-short data-label="Broker" className="px-4 py-3 text-xs max-w-[120px] truncate" style={{ color: "var(--ct-text-secondary)" }}>
                         {a.broker_name || "—"}
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-short data-label="Flags" className={`px-4 py-3 ${a.is_legal || a.is_dnp_active || a.is_flagged ? "" : "max-md:hidden!"}`}>
                         <div className="flex gap-1">
                           {a.is_legal && (
                             <span className="px-1.5 py-0.5 rounded-[var(--r-sm)] text-xs" style={{ background: "var(--danger-light-tint)", color: "var(--danger-light)" }}>

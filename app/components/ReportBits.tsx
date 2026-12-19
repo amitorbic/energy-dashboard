@@ -31,7 +31,7 @@ export function Panel({
 }) {
   return (
     <section
-      className="rounded-[var(--r-lg)] border px-5 py-4 mb-5"
+      className="rounded-[var(--r-lg)] border px-4 md:px-5 py-4 mb-5"
       style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}
     >
       <div className="mb-3">
@@ -107,7 +107,7 @@ export function Table<T>({
     );
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-xs">
+      <table className="stack-on-phone w-full text-xs">
         <thead>
           <tr className="uppercase tracking-wide" style={{ color: "var(--ct-text-muted)" }}>
             {cols.map((c) => (
@@ -129,6 +129,8 @@ export function Table<T>({
               {cols.map((c) => (
                 <td
                   key={c.head}
+                  data-label={c.head}
+                  data-short={c.right || undefined}
                   className={`py-2 pr-4 ${c.right ? "text-right tabular-nums" : ""}`}
                   style={{ color: "var(--ct-text-primary)" }}
                 >
@@ -149,7 +151,7 @@ export function Table<T>({
           <tfoot>
             <tr className="font-semibold" style={{ color: "var(--ct-text-primary)" }}>
               {foot.map((f, i) => (
-                <td key={i} className={`py-2 pr-4 border-t ${cols[i]?.right ? "text-right tabular-nums" : ""}`} style={{ borderColor: "var(--ct-border-default)" }}>
+                <td key={i} data-label={cols[i]?.head} data-short={cols[i]?.right || undefined} className={`py-2 pr-4 border-t ${cols[i]?.right ? "text-right tabular-nums" : ""}`} style={{ borderColor: "var(--ct-border-default)" }}>
                   {f}
                 </td>
               ))}

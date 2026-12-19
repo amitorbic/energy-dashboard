@@ -1,3 +1,4 @@
+import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/router";
 
@@ -24,18 +25,35 @@ interface Props {
 export default function SectionNav({ links, groups, title }: Props) {
   const router = useRouter();
   const resolvedGroups: SectionNavGroup[] = groups ?? [{ heading: null, links: links ?? [] }];
+  // Phones: the list folds behind a button that names the current page.
+  const [open, setOpen] = useState(false);
+  const isOn = (item: SectionNavLink) => item.active ?? router.pathname === item.href;
+  const current = resolvedGroups.flatMap((g) => g.links).find((l) => !l.comingSoon && isOn(l));
 
   return (
     <aside
-      className="w-56 min-h-full shrink-0 py-3"
-      style={{
-        background: "var(--ct-surface)",
-        borderRight: "1px solid var(--ct-border-subtle)",
-      }}
+      className="w-full md:w-56 md:min-h-full shrink-0 md:py-3 border-b md:border-b-0 md:border-r"
+      style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-subtle)" }}
     >
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="md:hidden w-full flex items-center justify-between px-4 py-3 text-sm"
+        style={{ color: "var(--ct-text-secondary)" }}
+      >
+        <span>
+          {title && <span style={{ color: "var(--ct-text-muted)" }}>{title} · </span>}
+          <span className="font-semibold">{current?.label ?? "Menu"}</span>
+        </span>
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden className={open ? "rotate-180" : ""}>
+          <path d="M2 4l4 4 4-4" />
+        </svg>
+      </button>
+      <div className={open ? "max-md:pb-2" : "max-md:hidden"}>
       {title && (
         <p
-          className="px-4 pb-2 mb-1 text-[10px] font-semibold uppercase tracking-wider"
+          className="max-md:hidden px-4 pb-2 mb-1 text-[10px] font-semibold uppercase tracking-wider"
           style={{ color: "var(--ct-text-muted)", borderBottom: "1px solid var(--ct-border-subtle)" }}
         >
           {title}
@@ -70,12 +88,13 @@ export default function SectionNav({ links, groups, title }: Props) {
                 </div>
               );
             }
-            const active = item.active ?? router.pathname === item.href;
+            const active = isOn(item);
             return (
               <Link
                 key={item.href}
                 href={item.href}
-                className="flex items-center gap-2 px-4 py-2 text-[12.5px] transition-colors"
+                onClick={() => setOpen(false)}
+                className="flex items-center gap-2 px-4 py-2 max-md:py-3 text-[12.5px] max-md:text-sm transition-colors"
                 style={
                   active
                     ? { background: "var(--accent-light-tint)", color: "var(--accent-light)", fontWeight: 600 }
@@ -92,6 +111,7 @@ export default function SectionNav({ links, groups, title }: Props) {
           })}
         </div>
       ))}
+      </div>
     </aside>
   );
 }
