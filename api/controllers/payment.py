@@ -137,13 +137,12 @@ async def post_payment(
         stage_before = getattr(account.stage, "value", account.stage)
         account.usage_balance = usage_after
         # Previously only usage was written back: the ETF balance never went
-        # down and total_due stayed at its pre-payment value.
+        # down.
         if applied_etf > 0:
             account.etf_amount = etf_after
             if etf_after == 0.0:
                 account.etf_status = "COLLECTED"
                 account.etf_flag = False
-        account.total_due = total_after
         account.amount_paid = (account.amount_paid or 0) + amount
         account.last_payment_date = received_date
         account.last_payment_amount = amount
@@ -279,7 +278,6 @@ async def mark_bounced(
             account.usage_balance = payment.usage_balance_before
             if (payment.applied_to_etf or 0) > 0:
                 account.etf_amount = payment.etf_balance_before
-            account.total_due = payment.balance_before
             account.amount_paid = max(0.0, (account.amount_paid or 0) - payment.amount)
             # If ETF flag was triggered by this payment, clear it
             if payment.triggered_etf_flag:

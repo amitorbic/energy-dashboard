@@ -1,4 +1,5 @@
 from sqlalchemy import (
+    Computed,
     Column,
     Integer,
     String,
@@ -12,6 +13,7 @@ from sqlalchemy import (
     Enum as SAEnum,
     ForeignKey,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from utils.database import Base
@@ -175,7 +177,17 @@ class CollectionsAccount(Base):
     etf_status = Column(SAEnum(ETFStatus), nullable=False, default=ETFStatus.NONE)
     etf_flag = Column(Boolean, nullable=False, default=False)
     etf_notes = Column(Text, nullable=True)
-    total_due = Column(Float, nullable=False, default=0.0)
+    # The database works this out itself (generated column). MySQL 8 refuses any
+    # INSERT or UPDATE that gives it a value, so it is read-only here.
+    _total_due = Column(
+        "total_due",
+        Float,
+        Computed(
+            "usage_balance + CASE WHEN etf_status NOT IN ('WAIVED','COLLECTED')"
+            " THEN etf_amount ELSE 0 END",
+            persisted=True,
+        ),
+    )
     amount_paid = Column(Float, nullable=False, default=0.0)
     last_payment_date = Column(Date, nullable=True)
     last_payment_amount = Column(Float, nullable=True)
@@ -232,6 +244,18 @@ class CollectionsAccount(Base):
         cascade="all, delete-orphan",
     )
     payments = relationship("Payment", back_populates="collections_account")
+
+    @hybrid_property
+    def total_due(self) -> float:
+        """Same sum as the database column, right even before the row is saved."""
+        status = getattr(self.etf_status, "value", self.etf_status)
+        etf = 0 if status in ("WAIVED", "COLLECTED") else (self.etf_amount or 0)
+        return float((self.usage_balance or 0) + etf)
+
+    @total_due.inplace.expression
+    @classmethod
+    def _total_due_expression(cls):
+        return cls._total_due
 
 
 # =============================================================================

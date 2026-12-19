@@ -188,9 +188,8 @@ async def create_account(
     db: AsyncSession, data: dict, created_by: str
 ) -> CollectionsAccount:
     account = CollectionsAccount(**data)
-    # The create payload carries due_date but not days_overdue / total_due, so
-    # derive both before scoring (previously both read as 0 -> always LOW).
-    account.total_due = (data.get("usage_balance") or 0) + (data.get("etf_amount") or 0)
+    # The create payload carries due_date but not days_overdue, so derive it
+    # before scoring (previously it read as 0 -> always LOW).
     due = data.get("due_date")
     account.days_overdue = max(0, (date.today() - due).days) if due else 0
     account.delinquency_score = _calc_score(
@@ -237,11 +236,6 @@ async def update_account(
     account.updated_at = datetime.utcnow()
 
     if "usage_balance" in data or "etf_amount" in data or "days_overdue" in data:
-        account.total_due = account.usage_balance + (
-            account.etf_amount
-            if account.etf_status not in ("WAIVED", "COLLECTED")
-            else 0
-        )
         account.delinquency_score = _calc_score(
             account.days_overdue, account.total_due, account.track
         )
@@ -1190,9 +1184,6 @@ async def update_etf_status(
     else:
         event = EventType.ETF_NEGOTIATION_STARTED
 
-    account.total_due = account.usage_balance + (
-        account.etf_amount if new_status not in ("WAIVED", "COLLECTED") else 0
-    )
     account.updated_at = datetime.utcnow()
 
     # Keep the ETF detail row in step (it previously kept saying PENDING).
@@ -1335,11 +1326,6 @@ async def process_ar_import(
                     )
                 if etf_amt:
                     await _flag_etf(db, existing, etf_amt, uploaded_by)
-                existing.total_due = existing.usage_balance + (
-                    existing.etf_amount
-                    if _val(existing.etf_status) not in ("WAIVED", "COLLECTED")
-                    else 0
-                )
                 existing.delinquency_score = _calc_score(
                     existing.days_overdue, existing.total_due, existing.track
                 )
@@ -1381,9 +1367,6 @@ async def process_ar_import(
                     last_payment_date=last_pay_date,
                     last_payment_amount=last_pay_amt,
                 )
-                new_account.total_due = (
-                    new_account.usage_balance + new_account.etf_amount
-                )
                 new_account.delinquency_score = _calc_score(
                     new_account.days_overdue, new_account.total_due, track
                 )
@@ -1394,7 +1377,6 @@ async def process_ar_import(
                 await db.flush()
                 if etf_amt:
                     await _flag_etf(db, new_account, etf_amt, uploaded_by)
-                    new_account.total_due = new_account.usage_balance + etf_amt
                     new_account.delinquency_score = _calc_score(
                         new_account.days_overdue, new_account.total_due, track
                     )

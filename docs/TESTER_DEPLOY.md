@@ -35,7 +35,7 @@ git fetch origin && git merge --ff-only origin/master
 
 Do not restart anything yet: the new code needs the new tables.
 
-## 3. Migrations 059 to 066, in order
+## 3. Migrations 059 to 068
 
 First check for the column from migration 045. One row means it is there. If
 nothing comes back, run `045_add_must_change_password_to_users.sql` first.
@@ -44,17 +44,29 @@ nothing comes back, run `045_add_must_change_password_to_users.sql` first.
 mysql -u <db_user> -p energyapp -e "SHOW COLUMNS FROM users LIKE 'must_change_password'"
 ```
 
-Then run these one at a time. **If one shows an error, stop there.**
+Then run these one at a time, in this order. **067 comes before 061**: it puts
+back table keys that live lost in an old import, and 061 fails without them.
+**If one shows an error, stop there.**
 
 ```bash
 mysql -u <db_user> -p energyapp < api/migrations/059_collections_account_key_index.sql
 mysql -u <db_user> -p energyapp < api/migrations/060_create_collections_ar_snapshots.sql
+mysql -u <db_user> -p energyapp < api/migrations/067_restore_collections_keys.sql
 mysql -u <db_user> -p energyapp < api/migrations/061_create_collections_next_actions.sql
 mysql -u <db_user> -p energyapp < api/migrations/062_create_collections_outbox.sql
 mysql -u <db_user> -p energyapp < api/migrations/063_create_collections_agent_runs.sql
 mysql -u <db_user> -p energyapp < api/migrations/064_create_collections_calls.sql
 mysql -u <db_user> -p energyapp < api/migrations/065_add_collections_account_language.sql
 mysql -u <db_user> -p energyapp < api/migrations/066_create_collections_replies.sql
+mysql -u <db_user> -p energyapp < api/migrations/068_restore_reporting_views.sql
+```
+
+If 061 was already tried and failed with "Missing index for constraint", its
+first half is in place. Do not run the whole file again. Run 067, then only its
+second half, then go on with 062:
+
+```bash
+sed -n '/^CREATE TABLE/,$p' api/migrations/061_create_collections_next_actions.sql | mysql -u <db_user> -p energyapp
 ```
 
 The other migrations listed as pending in `DB_MIGRATIONS.md` are not needed for this.
