@@ -2,7 +2,7 @@
 
 ## Overview
 
-Post-sales confirmation management system for AmeriPower Energy. Handles contract confirmations sent to brokers after a deal is executed. Links to Broker Database, Commission Module, Custom Pricing, and Enrollment.
+Post-sales confirmation management system for ORBIC Energy. Handles contract confirmations sent to brokers after a deal is executed. Links to Broker Database, Commission Module, Custom Pricing, and Enrollment.
 
 ## Tech Stack
 
@@ -186,14 +186,14 @@ Contract Received | Term
 Credit Approved   | Contract Rate ($/kWh)
 Executed          | Company Quote ($/kWh)
 Forwarded         | Commission
-AMERIPOWER LLC APPRECIATES YOUR BUSINESS
+<COMPANY NAME> APPRECIATES YOUR BUSINESS
 ESI-IDs | Broker Name
 Tax Exempt
 Type of Contract | Enrollment Type
 Start Date
 Load Profiles | Paper Bill Required
 Customer Email (if present)
-AmeriPower Mills (if present)
+ORBIC Mills (if present)
 Comments (if present)
 Auto-generated footer
 ```

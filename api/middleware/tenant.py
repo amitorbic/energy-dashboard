@@ -3,7 +3,7 @@ TenantMiddleware — resolves the current tenant on every incoming HTTP request
 and stores the result on request.state before any route handler runs.
 
 Resolution order:
-  1. Parse subdomain from Host header  (e.g. "orbic.ameripower.com" → "orbic")
+  1. Parse subdomain from Host header  (e.g. "orbic.example.com" → "orbic")
   2. Check in-memory cache (60-second TTL per subdomain)
   3. On cache miss: query master DB via utils.master_db.resolve_tenant()
   4. If still unresolved: fall back to DEFAULT_TENANT env var
@@ -34,7 +34,7 @@ _DEFAULT_TENANT = os.getenv("DEFAULT_TENANT", "orbic")
 
 def _extract_subdomain(host: str) -> str:
     """
-    "orbic.ameripower.com:8001" → "orbic"
+    "orbic.example.com:8001" → "orbic"
     "localhost:8001"            → "localhost"
     "127.0.0.1"                 → "127.0.0.1"
     """

@@ -4,8 +4,8 @@ from pydantic import BaseModel
 from typing import Optional
 from utils.email_routing import (
     get_tenant_address,
-    get_tenant_display_name,
     get_tenant_email,
+    get_tenant_legal_name,
     get_tenant_phone,
     get_tenant_puc_license,
     get_tenant_website,
@@ -119,7 +119,7 @@ async def generate_sample_bill(payload: SampleBillRequest):
         story = []
 
         # Company facts differ per REP, so they come from the TENANT_* settings.
-        company = get_tenant_display_name()
+        company = get_tenant_legal_name()
         puc = get_tenant_puc_license()
         company_lines = [f"<b>{company}</b>"]
         if get_tenant_address():
@@ -139,7 +139,8 @@ async def generate_sample_bill(payload: SampleBillRequest):
                     s_small,
                 ),
                 Paragraph(
-                    f"<b>Email:</b> {get_tenant_email('operations')}<br/><b>Web:</b> {get_tenant_website()}",
+                    f"<b>Email:</b> {get_tenant_email('operations')}"
+                    + (f"<br/><b>Web:</b> {get_tenant_website()}" if get_tenant_website() else ""),
                     s_small,
                 ),
                 Paragraph(

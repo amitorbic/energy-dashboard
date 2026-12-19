@@ -1,4 +1,4 @@
-# AmeriPower Commission Module — Knowledge Base
+# ORBIC Commission Module — Knowledge Base
 
 > Complete technical and business logic reference for the Commission Module.
 > Use this document to onboard AI assistants or developers instantly.
@@ -16,19 +16,19 @@
 
 **Module location:**
 
-- Backend: `ameripower-api/routers/commission.py` + `ameripower-api/controllers/commission.py`
-- Frontend: `ameripower-app/pages/commission/`
-- Shared layout: `ameripower-app/components/CommissionLayout.tsx`
-- App wrapper: `ameripower-app/pages/_app.tsx` — auto-wraps all `/commission/*` routes with `CommissionLayout`
+- Backend: `api/routers/commission.py` + `api/controllers/commission.py`
+- Frontend: `app/pages/commission/`
+- Shared layout: `app/components/CommissionLayout.tsx`
+- App wrapper: `app/pages/_app.tsx` — auto-wraps all `/commission/*` routes with `CommissionLayout`
 
 ---
 
 ## 2. Business Context
 
-AmeriPower is a Texas energy retailer. Brokers bring in customers and earn commissions based on kWh usage. Every month:
+ORBIC is a Texas energy retailer. Brokers bring in customers and earn commissions based on kWh usage. Every month:
 
 1. Supplier sends a commission file (Excel) with all broker/customer billing data
-2. AmeriPower uploads it, audits it, calculates commissions, and pays brokers
+2. ORBIC uploads it, audits it, calculates commissions, and pays brokers
 3. Each broker receives a commission statement showing what they earned and what balance they carry
 
 **Key concepts:**
@@ -358,7 +358,7 @@ SMTP_HOST=smtp.gmail.com
 SMTP_PORT=465
 SMTP_USER=...
 SMTP_PASS=...
-SMTP_FROM=Ameripower Pricing <pricing@ameripower.com>
+SMTP_FROM=<your company> <pricing@example.com>
 ```
 
 **Commission email pattern:**

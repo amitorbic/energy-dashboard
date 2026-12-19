@@ -131,7 +131,7 @@ status — evidence**.
 | Manual MTM | Built | `api/routers/mtm.py`, `mtm_results` table (022), `app/pages/portfolio/mtm.tsx` |
 | Risk dashboard | Built | `api/routers/risk.py`, `risk_scores` table (031), `app/pages/portfolio/risk.tsx` |
 | Forecast checkpoints | Built, Operational, scheduled nightly | `forecast_checkpoints` table (029), `api/monitoring/checkpoint_runner.py` (PM2 cron), 4 sanity checks — read side is Audit & Controls' `monitoring.py` |
-| Shadow settlement work | Not Found / Roadmap | explicitly listed as pending in `docs/AMERIPOWER_RISK_PORTFOLIO_MD.md`; no code |
+| Shadow settlement work | Not Found / Roadmap | explicitly listed as pending in `docs/ORBIC_RISK_PORTFOLIO_MD.md`; no code |
 | Settlement reconciliation work | Partially Built | `process_settlement.py`, `ingest_ercot_settlement.py` are real, but manually invoked, not scheduled, and not a reconciliation ("expected vs. actual") engine — one-way ingestion only |
 | Portfolio exposure by zone, contract, and period | Built | `risk.py`/`portfolio.py` group by load zone; position/MTM screens break out by contract |
 

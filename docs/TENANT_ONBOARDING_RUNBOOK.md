@@ -73,9 +73,13 @@ placeholder that must be filled in by hand — the script has no way to know
 these:
 
 ```env
+TENANT_LEGAL_NAME=           # TODO: registered legal name — bills and contract terms
+TENANT_PUC_LICENSE=          # TODO: PUCT licence number — line is left out if blank
 TENANT_WEBSITE=              # TODO: real website
 TENANT_ADDRESS=              # TODO: real business address
 TENANT_PHONE=                # TODO: real phone number
+TENANT_FAX=                  # optional — left out of the welcome letter if blank
+COLLECTIONS_COMPANY_*=       # TODO: phone, toll-free, email, pay and legal address (collections letters)
 TENANT_EMAIL_DEFAULT=        # TODO: required — outbound email hard-fails without this
 TENANT_EMAIL_COMMISSION=     # optional
 TENANT_EMAIL_PRICING=        # optional
@@ -95,6 +99,10 @@ app. Valid values: `sales`, `operations`, `portfolio`, `audit`
 (comma-separated), or `enterprise` for all. See
 `api/utils/tenant_module_config.py` for the exact parsing rules.
 
+The broker portal reads its own names at build time. Set these in the broker
+app's `.env.local` before building it: `NEXT_PUBLIC_COMPANY_NAME` (brand) and
+`NEXT_PUBLIC_COMPANY_LEGAL_NAME` (registered name in the offer terms).
+
 Copy this file to wherever the new tenant's app process will actually read
 its `.env` from — it is not deployed automatically.
 
@@ -105,7 +113,7 @@ template checked into the repo). Manually:
 - Pick an unused port
 - Point that process's working copy at the `.env` from step 4
 - Start it under whatever process manager this environment already uses
-  (see `docs/AMERIPOWER_RISK_PORTFOLIO_MD.md` for the existing `pm2 start ...`
+  (see `docs/ORBIC_RISK_PORTFOLIO_MD.md` for the existing `pm2 start ...`
   patterns used for the backend/monitoring processes as a reference — there
   is no established per-tenant frontend process pattern to copy from)
 

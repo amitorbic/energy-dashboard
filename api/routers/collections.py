@@ -75,7 +75,7 @@ from controllers.collections import (
 )
 from middleware.auth import require_auth
 
-TEMP_UPLOAD_DIR = os.path.join(tempfile.gettempdir(), "ameripower_uploads")
+TEMP_UPLOAD_DIR = os.path.join(tempfile.gettempdir(), "orbic_uploads")
 os.makedirs(TEMP_UPLOAD_DIR, exist_ok=True)
 router = APIRouter(prefix="/api/collections", tags=["collections"])
 

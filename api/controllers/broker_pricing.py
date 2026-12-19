@@ -11,7 +11,7 @@ try:
 except ImportError:
     _HAS_PHP = False
 
-from utils.email_routing import get_tenant_display_name
+from utils.email_routing import get_tenant_display_name, get_tenant_legal_name
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
@@ -336,7 +336,6 @@ async def generate_offer_pdf(
         [P(f"Contact Person: {acc_per}",                     fontSize=9)],
         [P(f"Address: {acc_address.replace(',', ' ')}",      fontSize=9)],
         [P(f"Phone: {acc_phone}",                            fontSize=9)],
-        [P("Fax: (713) 8136 891",                            fontSize=9)],  # hardcoded in PHP
         [P(f"Email: {acc_email}",                            fontSize=9)],
     ]
     story.append(Table(cust_rows, colWidths=[7.1 * inch],
@@ -403,7 +402,7 @@ async def generate_offer_pdf(
 
     # ── 6. For Agent Use Only + TDSP Disclaimer ───────────────────────────────
     disc = (
-        f"To ensure {get_tenant_display_name()} can accurately serve your energy needs and avoid "
+        f"To ensure {get_tenant_legal_name()} can accurately serve your energy needs and avoid "
         "potential cancellation penalty, please ensure the above mentioned ESI ID(s) "
         "and start dates are correct before signing.\n"
         "Customer Signature_____________________\n"
@@ -412,7 +411,7 @@ async def generate_offer_pdf(
         "<b>TDSP Charges non-inclusion Statement:</b> <i>By signing customer here "
         "acknowledges its understanding that regulated TDSP charges are not included "
         "in the above pricing quote(s) and will appear in bill as a separate line "
-        f"item. These charges vary based on customer and TDSP. {get_tenant_display_name()} makes "
+        f"item. These charges vary based on customer and TDSP. {get_tenant_legal_name()} makes "
         "no representation or promise regarding TDSP charges</i>"
     )
     agent_style = TableStyle([
@@ -436,7 +435,7 @@ async def generate_offer_pdf(
     story.append(P(
         "Note: This offer shall only become binding &amp; enforceable when executed "
         "in accordance with the terms &amp; conditions specified in our contract "
-        f"agreement and nothing herein shall be deemed to require {get_tenant_display_name()} to "
+        f"agreement and nothing herein shall be deemed to require {get_tenant_legal_name()} to "
         "enter into any such agreement.",
         fontSize=8,
     ))

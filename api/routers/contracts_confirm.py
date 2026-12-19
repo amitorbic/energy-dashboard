@@ -15,6 +15,7 @@ from utils.email_routing import (
     get_tenant_email,
     get_tenant_display_name,
     get_tenant_website,
+    get_tenant_fax,
     get_tenant_address,
     get_tenant_phone,
     get_tenant_puc_license,
@@ -608,6 +609,7 @@ async def generate_welcome_letter_pdf(
     header_style = ParagraphStyle(
         "header",
         fontSize=32,
+        leading=38,
         fontName="Helvetica-Bold",
         spaceAfter=4,
     )
@@ -716,16 +718,18 @@ async def generate_welcome_letter_pdf(
         )
     )
     story.append(Spacer(1, 0.1 * inch))
-    story.append(
-        Paragraph(
-            f"<a href='http://{_website}'>{_website}</a>",
-            styles["Normal"],
+    if _website:
+        story.append(
+            Paragraph(
+                f"<a href='http://{_website}'>{_website}</a>",
+                styles["Normal"],
+            )
         )
-    )
     story.append(Spacer(1, 0.2 * inch))
     story.append(Paragraph("Sincerely,", styles["Normal"]))
     story.append(Paragraph(f"{_name} Operations Team", styles["Normal"]))
-    story.append(Paragraph(f"Phone {_phone} | Fax 281 240 0455", styles["Normal"]))
+    _fax = get_tenant_fax()
+    story.append(Paragraph(f"Phone {_phone}" + (f" | Fax {_fax}" if _fax else ""), styles["Normal"]))
     story.append(Paragraph(_ops_email, styles["Normal"]))
     story.append(Paragraph(_address, styles["Normal"]))
 
@@ -922,13 +926,11 @@ def _build_welcome_pdf(payload: dict, buffer: io.BytesIO):
     story.append(
         Paragraph(
             f"<b><font size=28>{get_tenant_display_name()}</font></b>",
-            styles["Normal"],
+            ParagraphStyle("brand", parent=styles["Normal"], leading=34),
         )
     )
     if get_tenant_puc_license():
         story.append(Paragraph(f"PUCT #{get_tenant_puc_license()}", styles["Normal"]))
-    else:
-        story.append(Spacer(1, 0.25 * inch))
     story.append(Spacer(1, 0.2 * inch))
     story.append(Paragraph(f"<b>{company_name}</b>", styles["Normal"]))
     if sname:

@@ -1,4 +1,4 @@
-# AmeriPower - Risk & Portfolio Module Context
+# ORBIC - Risk & Portfolio Module Context
 
 > Changelog 2026-10-07: corrected against code by audit (doc-audit-risk-portfolio.md). Rows changed: B2, B4, B6, B7, B8, B10, B12, B18, B22, B23, B24, B25, B29, B30, B33, B34, B39, B47, B48, B49, B51, B52, B58, B60, B62, B64, B66, B70, B71, B72, B75, B76. UNVERIFIED labels added: B3, B9, B11, B13, B16, B28, B43, B47 and B52 (live running), B61, B68. DNA per-date behaviour (B39) and Risk score impact (B66, new section) are labelled "owner decision pending". Also fixed, not in the audit: Layer cake checkpoint 3 text (1.5%-6%) contradicted the Monitoring section, non-ASCII characters replaced with ASCII.
 >

@@ -24,8 +24,14 @@ def get_tenant_display_name() -> str:
     )
 
 
+def get_tenant_legal_name() -> str:
+    """Registered name, for bills and contract terms. Falls back to the brand name."""
+    return os.getenv("TENANT_LEGAL_NAME", "").strip() or get_tenant_display_name()
+
+
 def get_tenant_website() -> str:
-    return os.getenv("TENANT_WEBSITE", "www.orbic.com")
+    """Blank when not set: one company's documents must never show another's website."""
+    return os.getenv("TENANT_WEBSITE", "").strip()
 
 
 def get_tenant_address() -> str:
@@ -34,6 +40,11 @@ def get_tenant_address() -> str:
 
 def get_tenant_phone() -> str:
     return os.getenv("TENANT_PHONE", "")
+
+
+def get_tenant_fax() -> str:
+    """Blank when not set: callers leave the fax out."""
+    return os.getenv("TENANT_FAX", "").strip()
 
 
 def get_tenant_puc_license() -> str:

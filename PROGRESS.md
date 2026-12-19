@@ -1,4 +1,4 @@
-# AmeriPower – PHP → Python/React Conversion Progress
+# ORBIC – PHP → Python/React Conversion Progress
 
 **Last updated:** 2026-06-10  
 **Branch:** master

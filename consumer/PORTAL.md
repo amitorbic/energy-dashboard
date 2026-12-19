@@ -9,7 +9,7 @@
 
 A standalone customer-facing portal for managing electricity meter enrollments and cancellations. Customers log in, select meters, and submit add/cancel requests. All activity is logged and notifications are emailed to the admin.
 
-Migrated from legacy PHP (XAMPP) to Next.js + FastAPI to match the main AmeriPower stack.
+Migrated from legacy PHP (XAMPP) to Next.js + FastAPI to match the main ORBIC stack.
 
 ---
 
@@ -18,7 +18,7 @@ Migrated from legacy PHP (XAMPP) to Next.js + FastAPI to match the main AmeriPow
 | Layer | Technology |
 |---|---|
 | Frontend | Next.js 16 + React 19 + TypeScript + Tailwind CSS v4 |
-| Backend | FastAPI (shared with main AmeriPower API) |
+| Backend | FastAPI (shared with main ORBIC API) |
 | Database | MySQL — `consumer` database |
 | Auth | JWT (HS256), same secret as main app |
 | Email | Python smtplib → Hostinger SMTP → amit@enertsol.com |

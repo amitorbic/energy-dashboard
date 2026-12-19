@@ -6,7 +6,7 @@ matching heat_rates table:
   id | market_date | profile_name | value
 
 Run once:
-  cd C:\AmeriPower\ameripower-api
+  cd C:\AmeriPower\api
   python migrate_prior_heat_rates.py
 """
 

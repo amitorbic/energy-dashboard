@@ -118,7 +118,7 @@ Meter fee schedule management (upload, view, apply to contracts) fully implement
 - Split exists for tenants that want different internal vs customer-facing names; for ORBIC both are currently `"ORBIC"`
 
 **New helper functions in `api/utils/email_routing.py`:**
-- `get_tenant_display_name()` — falls back `TENANT_DISPLAY_NAME` → `TENANT_COMPANY_NAME` → `"AmeriPower"`
+- `get_tenant_display_name()` — falls back `TENANT_DISPLAY_NAME` → `TENANT_COMPANY_NAME` → `"ORBIC"`
 - `get_tenant_website()` — `TENANT_WEBSITE` env var
 - `get_tenant_address()` — `TENANT_ADDRESS` env var
 - `get_tenant_phone()` — `TENANT_PHONE` env var
@@ -384,11 +384,9 @@ All values for ORBIC are clearly placeholder — `www.orbic.com`, `123 Main Stre
 | Missing env var | What it covers | Where it's hardcoded |
 |-----------------|---------------|----------------------|
 | `TENANT_LOGO_URL` | Logo image in commission and pricing emails | `commission.py:1878`, `email_pricing.py:118`, `contracts_confirm.py:141,303` — all point to `https://ameripowerpricing.com/images/...` |
-| `TENANT_FAX` | Fax number in welcome letter sign-off | `contracts_confirm.py` — `"Fax 281 240 0455"` still hardcoded alongside `{_phone}` |
-| `TENANT_LEGAL_NAME` | Legal entity name in customer-facing PDFs | `sample_bill.py:122,406,411`, `broker_pricing.py:405,414,438` — marked with `# ORBIC-specific` comments; these contain registration year and PUC license number too |
-| `TENANT_PUC_LICENSE` | PUCT license number | Same locations as above |
-
-`sample_bill.py` and `broker_pricing.py` legal blocks were intentionally deferred — they contain multiple tenant-specific legal facts (entity name, registration year, PUC number) and need a decision on whether to use 4 env vars or mark as ORBIC-only-for-now.
+| `TENANT_FAX` | Fax number in welcome letter sign-off | Done 2026-12-19: setting; left out when blank |
+| `TENANT_LEGAL_NAME` | Legal entity name on the sample bill and in broker offer terms | Done 2026-12-19: setting; falls back to the display name. Broker page: `NEXT_PUBLIC_COMPANY_LEGAL_NAME` |
+| `TENANT_PUC_LICENSE` | PUCT license number on the sample bill and welcome letters | Done 2026-12-19: setting; line left out when blank |
 
 ### Per-tenant custom template/language system (explicitly deferred)
 The branding env vars built in Phase 4 are the **fallback default layer**. A future feature will let each REP upload or define custom email/document templates; when present, those take priority over the env var fallback. The `# Fallback template data — replace with per-tenant custom template when that feature is built.` comment blocks in `contracts_confirm.py` mark the intended insertion points. This feature has not been started.

@@ -1,4 +1,4 @@
-# AmeriPower Pricing Module — Summary
+# ORBIC Pricing Module — Summary
 
 ## Tech Stack
 
@@ -165,7 +165,7 @@ final_price = (energy_cost + margin + tdsp + supplier) / 10  # cents/kWh
 
 ### Email Format
 
-- Daily: AmeriPower logo + matrix tables per month (Low/Medium/High load factors) + Excel attachment
+- Daily: ORBIC logo + matrix tables per month (Low/Medium/High load factors) + Excel attachment
 - Custom: One block per customer with terms and prices
 - Mills added to daily prices per broker before sending (internal, not shown in email)
 
@@ -191,7 +191,7 @@ SMTP_FROM=Pricing <info@enertsol.com>
 - **Pandas date alignment** — reset index on both slices before multiplication
 - **SMTP SSL** — port 465 uses `smtplib.SMTP_SSL`, port 587 uses `starttls()`
 
-# Blend & Extend Pricing Module — AmeriPower
+# Blend & Extend Pricing Module — ORBIC
 
 ## Overview
 
@@ -221,7 +221,7 @@ Saved records can be repriced, emailed to brokers, and included in bulk pricing 
 | extension_terms  | VARCHAR  | e.g. "6,12,18,24"                          |
 | profiles         | TEXT     | JSON {profile_key: kwh}                    |
 | volume           | TEXT     | JSON {profile_key: kwh} (same as profiles) |
-| ameripower_mills | VARCHAR  | AmeriPower mills                           |
+| ameripower_mills | VARCHAR  | ORBIC mills                           |
 | broker_mill      | VARCHAR  | Broker mills                               |
 | start_date       | DATE     | New contract start date                    |
 | comments         | TEXT     | Notes                                      |
@@ -300,7 +300,7 @@ for each broker after the custom pricing section.
 2. Select one or multiple customers (profiles auto-fill from `load_profiles_master`)
 3. Set extension terms (default: 6,12,18,24), start date, current rate (auto-filled, editable)
 4. Click Calculate → blended rates shown per term
-5. Enter AmeriPower/broker mills + message → Download Offer PDF
+5. Enter ORBIC/broker mills + message → Download Offer PDF
 6. Save Record → Send Pricing Email
 
 ## Conventions
@@ -310,7 +310,7 @@ for each broker after the custom pricing section.
 - `terms_left` stores contract end date string (not months)
 - `extension_terms` stores comma-separated months string e.g. "6,12,18,24"
 
-# Multiple Start Pricing Module — AmeriPower
+# Multiple Start Pricing Module — ORBIC
 
 ## Overview
 
@@ -336,7 +336,7 @@ per target end date. Outputs 3 end date columns (e.g. May'27, May'28, May'29).
 | esids            | TEXT     | All ESI IDs combined                   |
 | groups           | TEXT     | JSON array of start date groups        |
 | terms            | VARCHAR  | End month number (1-12, default 5=May) |
-| ameripower_mills | VARCHAR  | AmeriPower mills                       |
+| ameripower_mills | VARCHAR  | ORBIC mills                       |
 | broker_mill      | VARCHAR  | Broker mills                           |
 | comments         | TEXT     | Notes                                  |
 | created_by       | VARCHAR  | User who created                       |
@@ -429,7 +429,7 @@ for each broker after the B&E section.
 2. Add start date groups via Manual / Upload / From Renewal
 3. For each group: set start date, ESI ID(s), select profiles + volumes
 4. Select target end month (default May)
-5. Set AmeriPower/broker mills
+5. Set ORBIC/broker mills
 6. Click Calculate MSP Rates → results table shows May'27 / May'28 / May'29 columns
 7. Save Record → Send Pricing Email
 
@@ -440,7 +440,7 @@ for each broker after the B&E section.
 - Profile keys must match `ref_profile_mappings.profile_key` (short names)
 - Matrix pricing reuses `calculate_custom_price()` — no separate pricing engine
 - N/A shown when matrix data unavailable for calculated term
-  markdown# Sample Bill Module — AmeriPower
+  markdown# Sample Bill Module — ORBIC
 
 ## Overview
 
@@ -500,7 +500,7 @@ avg_rate = (comm_charge + tdsp) / usage
 
 ## PDF Structure
 
-1. Header — AmeriPower address, phone, email, outage contacts
+1. Header — ORBIC address, phone, email, outage contacts
 2. Sample Bill title (red, centered)
 3. Account info — Acct#, Bill#, Bill Date, ESI ID, customer name, address
 4. Summary table — Previous Balance, New Charges, Payments, Due Amount, Due Date

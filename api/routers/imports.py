@@ -67,7 +67,7 @@ def _temp_path(file_key, filename) -> str:
     return os.path.join(TEMP_UPLOAD_DIR, f"{file_key}{ext}")
 
 # Temp dir for files pending mapping confirmation
-TEMP_UPLOAD_DIR = os.path.join(tempfile.gettempdir(), "ameripower_uploads")
+TEMP_UPLOAD_DIR = os.path.join(tempfile.gettempdir(), "orbic_uploads")
 os.makedirs(TEMP_UPLOAD_DIR, exist_ok=True)
 
 # =============================================================================

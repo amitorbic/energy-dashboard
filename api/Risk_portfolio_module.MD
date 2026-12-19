@@ -1,4 +1,4 @@
-# AmeriPower - Risk & Portfolio Module Context
+# ORBIC - Risk & Portfolio Module Context
 
 > Changelog 2026-10-07: corrected against code by audit (doc-audit-risk-portfolio.md). Rows changed: A1, A2, A6, A7, A9, A10, A14, A17, A19, A20, A23, A30, A31, A32, A33; new section "Portfolio Contracts" (A34); UNVERIFIED labels on A3, A8, A11-A13, A15, A16, A18, A24-A29. Also fixed, not in the audit: second NCENT/SCENT/FWEST zone list (A10 duplicate), second LSEGUNADJ mentions (A14 duplicates), non-ASCII characters replaced with ASCII.
 >
@@ -130,7 +130,7 @@ Code names, repcode 244 / qsecode 19 and the 1,109-rows-per-day figure below: UN
   - HLREPUFE_244_19 = Hourly total (spi=3600)
   - LREPUFE_244_19 = 15-min total (spi=900)
   - Acts as REP-specific dictionary - new rows upserted when new saverecorder appears
-  - repcode = '244', qsecode = '19' for AmeriPower
+  - repcode = '244', qsecode = '19' for ORBIC
 
 - **ercot_daioutputinterval**: Actual load data
   - uiddaioutputheader, oper_date, settlement_run, spi, total, int001-int096
@@ -277,7 +277,7 @@ Position screen queries:
 rep_result = await db.execute(
     "SELECT DISTINCT repcode, qsecode FROM ercot_daioutputheader LIMIT 1"
 )
-repcode = rep_row[0]  # '244' for AmeriPower
+repcode = rep_row[0]  # '244' for ORBIC
 qsecode = rep_row[1]  # '19'
 recorder = f"POSTEDAML_{repcode}_{qsecode}_LZ_{zone}"
 ```

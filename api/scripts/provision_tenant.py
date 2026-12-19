@@ -566,12 +566,26 @@ SECRET_KEY={generate_secret_key()}
 TENANT_REP_ID={rep_id}
 TENANT_COMPANY_NAME={company_name}
 TENANT_DISPLAY_NAME={company_name}
+# TODO: registered legal name, e.g. Example Energy, LLC (bills and contract terms)
+TENANT_LEGAL_NAME=
+# TODO: PUCT licence number (bills and welcome letters leave the line out if blank)
+TENANT_PUC_LICENSE=
 # TODO: real website
 TENANT_WEBSITE=
 # TODO: real business address
 TENANT_ADDRESS=
 # TODO: real phone number
 TENANT_PHONE=
+# optional — welcome letter leaves the fax out if blank
+TENANT_FAX=
+
+# ── Collections letters and calls — name and website fall back to the
+#    TENANT_* values above; the rest must be filled in before any are sent.
+COLLECTIONS_COMPANY_PHONE=
+COLLECTIONS_COMPANY_TOLL_FREE=
+COLLECTIONS_COMPANY_EMAIL=
+COLLECTIONS_COMPANY_PAY_ADDRESS=
+COLLECTIONS_COMPANY_LEGAL_ADDRESS=
 
 # ── Email routing — TENANT_EMAIL_DEFAULT is REQUIRED before go-live.
 #    get_tenant_email() raises at send time if no default is set, and

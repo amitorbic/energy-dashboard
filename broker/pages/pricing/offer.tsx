@@ -5,6 +5,7 @@ import { isLoggedIn, getUser } from "../../utils/auth";
 import api from "../../utils/api";
 
 const COMPANY_NAME = process.env.NEXT_PUBLIC_COMPANY_NAME || "ORBIC";
+const LEGAL_NAME = process.env.NEXT_PUBLIC_COMPANY_LEGAL_NAME || COMPANY_NAME;
 
 /**
  * Mirrors pricing_offer.php + pricing_offer_form.php.
@@ -257,7 +258,7 @@ export default function OfferPage() {
           </div>
           <div className="bg-gray-50 px-4 py-3 text-xs leading-6">
             <p className="font-medium">
-              To ensure {COMPANY_NAME} can accurately serve your energy needs and avoid
+              To ensure {LEGAL_NAME} can accurately serve your energy needs and avoid
               potential cancellation penalty, please ensure the above mentioned ESI ID(s)
               and start dates are correct before signing.
             </p>
@@ -271,7 +272,7 @@ export default function OfferPage() {
                 By signing customer here acknowledges its understanding that regulated
                 TDSP charges are not included in the above pricing quote(s) and will
                 appear in bill as a separate line item. These charges vary based on
-                customer and TDSP. {COMPANY_NAME} makes no representation or promise
+                customer and TDSP. {LEGAL_NAME} makes no representation or promise
                 regarding TDSP charges.
               </em>
             </p>
@@ -282,7 +283,7 @@ export default function OfferPage() {
         <p className="text-xs text-gray-600">
           Note: This offer shall only become binding &amp; enforceable when executed
           in accordance with the terms &amp; conditions specified in our contract
-          agreement and nothing herein shall be deemed to require {COMPANY_NAME} to
+          agreement and nothing herein shall be deemed to require {LEGAL_NAME} to
           enter into any such agreement.
         </p>
       </form>

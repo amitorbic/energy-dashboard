@@ -1,4 +1,4 @@
-AmeriPower Translation Report
+ORBIC Translation Report
 ==================================================
 Date: 2026-03-31 19:42
 Model: qwen2.5-coder:14b
