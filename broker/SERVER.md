@@ -58,7 +58,7 @@ npm install
 # Create production .env.local
 cat > .env.local << 'EOF'
 NEXT_PUBLIC_API_URL=/api
-NEXT_PUBLIC_COMMISSION_BASE_URL=http://ameripowerpricing.com/
+NEXT_PUBLIC_COMMISSION_BASE_URL=https://orbicbpo.com/
 API_PORT=8002
 EOF
 
@@ -108,7 +108,7 @@ sudo certbot --nginx -d broker.enertsol.com   # SSL (first time)
 ### Frontend — `/var/www/energyapp/broker/.env.local`
 ```env
 NEXT_PUBLIC_API_URL=/api
-NEXT_PUBLIC_COMMISSION_BASE_URL=http://ameripowerpricing.com/
+NEXT_PUBLIC_COMMISSION_BASE_URL=https://orbicbpo.com/
 API_PORT=8002
 ```
 > Changing `API_PORT` requires a full `npm run build` — it is baked into the Next.js rewrite at build time.

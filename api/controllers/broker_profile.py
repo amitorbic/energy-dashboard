@@ -106,10 +106,10 @@ async def get_current_password_plain(db: AsyncSession, broker_id: str) -> str:
 #   select c.comm_file_link from comm_vendors c
 #   left join broker_new b on b.vendor=c.vendor
 #   where broker_code = :broker_id
-# Base URL: http://ameripowerpricing.com/
+# Base URL: https://orbicbpo.com/
 # ---------------------------------------------------------------------------
 
-COMMISSION_BASE_URL = os.getenv("COMMISSION_BASE_URL", "http://ameripowerpricing.com/")
+COMMISSION_BASE_URL = os.getenv("COMMISSION_BASE_URL", "https://orbicbpo.com/")
 
 
 async def send_commission_email(db: AsyncSession, broker_id: str) -> dict:

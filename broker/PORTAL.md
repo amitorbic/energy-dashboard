@@ -180,7 +180,7 @@ POST   /api/broker/forms/*  (13 form endpoints)
 ### Frontend — `/var/www/energyapp/broker/.env.local`
 ```env
 NEXT_PUBLIC_API_URL=/api
-NEXT_PUBLIC_COMMISSION_BASE_URL=http://ameripowerpricing.com/
+NEXT_PUBLIC_COMMISSION_BASE_URL=https://orbicbpo.com/
 API_PORT=8002
 ```
 > **Note:** `NEXT_PUBLIC_*` vars are baked in at build time. `API_PORT` sets the rewrite destination — change requires a rebuild.
@@ -198,7 +198,7 @@ SMTP_PORT=465
 SMTP_USER=info@enertsol.com
 SMTP_PASS=<password>
 SMTP_FROM=Pricing <info@enertsol.com>
-COMMISSION_BASE_URL=http://ameripowerpricing.com/
+COMMISSION_BASE_URL=https://orbicbpo.com/
 BROKER_PORTAL_PORT=3003
 TDSP_EMAIL_ONCOR=
 TDSP_EMAIL_CENTERPOINT=

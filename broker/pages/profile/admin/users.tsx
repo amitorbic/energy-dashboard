@@ -88,7 +88,7 @@ export default function AdminUsersPage() {
     }
   }
 
-  const COMMISSION_BASE = process.env.NEXT_PUBLIC_COMMISSION_BASE_URL || "http://ameripowerpricing.com/";
+  const COMMISSION_BASE = process.env.NEXT_PUBLIC_COMMISSION_BASE_URL || "https://orbicbpo.com/";
   const inp = "border border-gray-300 rounded px-1 py-0.5 text-xs w-40";
 
   return (
