@@ -11,6 +11,8 @@ try:
 except ImportError:
     _HAS_PHP = False
 
+from utils.email_routing import get_tenant_display_name
+
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -321,8 +323,7 @@ async def generate_offer_pdf(
         colWidths=[3.4 * inch],
     )
     hdr_tbl = Table(
-        [[P('<b><font size="17">Ameri</font>'
-            '<font size="17" color="red">Power</font></b>'), title_inner]],
+        [[P(f'<b><font size="17">{get_tenant_display_name()}</font></b>'), title_inner]],
         colWidths=[3.5 * inch, 3.5 * inch],
     )
     story.append(hdr_tbl)
@@ -402,7 +403,7 @@ async def generate_offer_pdf(
 
     # ── 6. For Agent Use Only + TDSP Disclaimer ───────────────────────────────
     disc = (
-        "To ensure AmeriPower LLC can accurately serve your energy needs and avoid "
+        f"To ensure {get_tenant_display_name()} can accurately serve your energy needs and avoid "
         "potential cancellation penalty, please ensure the above mentioned ESI ID(s) "
         "and start dates are correct before signing.\n"
         "Customer Signature_____________________\n"
@@ -411,7 +412,7 @@ async def generate_offer_pdf(
         "<b>TDSP Charges non-inclusion Statement:</b> <i>By signing customer here "
         "acknowledges its understanding that regulated TDSP charges are not included "
         "in the above pricing quote(s) and will appear in bill as a separate line "
-        "item. These charges vary based on customer and TDSP. AmeriPower LLC makes "
+        f"item. These charges vary based on customer and TDSP. {get_tenant_display_name()} makes "
         "no representation or promise regarding TDSP charges</i>"
     )
     agent_style = TableStyle([
@@ -435,7 +436,7 @@ async def generate_offer_pdf(
     story.append(P(
         "Note: This offer shall only become binding &amp; enforceable when executed "
         "in accordance with the terms &amp; conditions specified in our contract "
-        "agreement and nothing herein shall be deemed to require AmeriPower LLC to "
+        f"agreement and nothing herein shall be deemed to require {get_tenant_display_name()} to "
         "enter into any such agreement.",
         fontSize=8,
     ))

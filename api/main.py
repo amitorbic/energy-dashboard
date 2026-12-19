@@ -31,7 +31,7 @@ _operations = [Depends(require_module("operations"))]
 _portfolio = [Depends(require_module("portfolio"))]
 _audit = [Depends(require_module("audit"))]
 
-app = FastAPI(title="AmeriPower API", version="1.0.0")
+app = FastAPI(title="ORBIC API", version="1.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -61,7 +61,7 @@ app.include_router(auth.router, prefix="/api")
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "app": "AmeriPower API", "version": "1.0.0"}
+    return {"status": "ok", "app": "ORBIC API", "version": "1.0.0"}
 
 
 app.include_router(daily_pricing.router, prefix="/api", dependencies=_sales)

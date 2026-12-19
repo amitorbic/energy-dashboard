@@ -7,6 +7,7 @@ from datetime import date
 import pandas as pd
 import io
 from fastapi.responses import StreamingResponse
+from utils.email_routing import get_tenant_display_name
 
 
 # ── Bill-driven pricing (ESI ID -> resi/commercial -> matching rate) ──────────
@@ -403,7 +404,7 @@ async def generate_excel_matrix(
             # Company header rows
             worksheet.set_row(0, 30)
             worksheet.set_row(1, 20)
-            worksheet.merge_range(0, 0, 0, 10, "AMERIPOWER ENERGY", company_fmt)
+            worksheet.merge_range(0, 0, 0, 10, f"{get_tenant_display_name().upper()} ENERGY", company_fmt)
             worksheet.merge_range(1, 0, 1, 10, f"Report Date: {today_str}", date_fmt)
 
             current_row = 3

@@ -75,7 +75,7 @@ def test_get_tenant_email_raises_when_no_default():
 
 def test_send_email_envelope_uses_bare_address():
     os.environ["TENANT_EMAIL_DEFAULT"] = "info@enertsol.com"
-    os.environ["TENANT_COMPANY_NAME"] = "AmeriPower (ORBIC)"
+    os.environ["TENANT_COMPANY_NAME"] = "ORBIC Energy"
     calls = _send_and_capture("commission")
     assert calls["envelope_from"] == "info@enertsol.com", \
         f"Envelope from_addr must be bare address, got: {calls['envelope_from']!r}"
@@ -84,10 +84,10 @@ def test_send_email_envelope_uses_bare_address():
 
 def test_send_email_from_header_includes_display_name():
     os.environ["TENANT_EMAIL_DEFAULT"] = "info@enertsol.com"
-    os.environ["TENANT_COMPANY_NAME"] = "AmeriPower (ORBIC)"
+    os.environ["TENANT_COMPANY_NAME"] = "ORBIC Energy"
     calls = _send_and_capture("commission")
     msg = email_lib.message_from_string(calls["raw"])
-    assert msg["From"] == "AmeriPower (ORBIC) <info@enertsol.com>", \
+    assert msg["From"] == "ORBIC Energy <info@enertsol.com>", \
         f"From header wrong: {msg['From']!r}"
     assert "ameripower.com" not in msg["From"].lower(), \
         f"ameripower.com leaked into From header: {msg['From']!r}"
@@ -100,4 +100,4 @@ def test_send_email_no_display_name_uses_bare_address():
     msg = email_lib.message_from_string(calls["raw"])
     assert msg["From"] == "info@enertsol.com", \
         f"From header with no display name wrong: {msg['From']!r}"
-    os.environ["TENANT_COMPANY_NAME"] = "AmeriPower (ORBIC)"
+    os.environ["TENANT_COMPANY_NAME"] = "ORBIC Energy"

@@ -20,12 +20,12 @@ def get_tenant_display_name() -> str:
     return (
         os.getenv("TENANT_DISPLAY_NAME")
         or os.getenv("TENANT_COMPANY_NAME")
-        or "AmeriPower"
+        or "ORBIC"
     )
 
 
 def get_tenant_website() -> str:
-    return os.getenv("TENANT_WEBSITE", "www.ameripower.com")
+    return os.getenv("TENANT_WEBSITE", "www.orbic.com")
 
 
 def get_tenant_address() -> str:
@@ -34,6 +34,11 @@ def get_tenant_address() -> str:
 
 def get_tenant_phone() -> str:
     return os.getenv("TENANT_PHONE", "")
+
+
+def get_tenant_puc_license() -> str:
+    """The REP's PUCT licence number. Blank when not set: callers leave the line out."""
+    return os.getenv("TENANT_PUC_LICENSE", "").strip()
 
 
 def filename_safe(name: str) -> str:

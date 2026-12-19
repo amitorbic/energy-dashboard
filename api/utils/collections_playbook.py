@@ -202,7 +202,7 @@ def _commercial_with_broker(f: Facts) -> bool:
 
 
 ACTIVE_STEPS: tuple[Step, ...] = (
-    # Days are days past the bill's due date (AmeriPower practice, 2026-12-18):
+    # Days are days past the bill's due date (company practice, 2026-12-18):
     # reminder in days 1-5, final reminder + broker on days 8-9, DNP from day 10.
     Step("A1_REMINDER", "Payment reminder email", EMAIL, CUSTOMER, 1, 0, True,
          why="First notice that the bill is past due (days 1-5)."),

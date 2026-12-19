@@ -78,7 +78,7 @@ The other migrations listed as pending in `DB_MIGRATIONS.md` are not needed for 
 | `SECRET_KEY` | **Must be set** | Signs the logins. If it is missing, the app uses a value that is in the source code, and anyone who has seen it can make a login. Use a long random value. Changing it logs everyone out once. |
 | `OPENAI_API_KEY` | Must be set | The agent's listening and thinking |
 | `CARTESIA_API_KEY` | Must be set | Siya's voice, used only when the tester picks Siya. If the key is missing, the practice voice (OpenAI) speaks. If the credit runs out, Siya's calls go on as text only. |
-| `COLLECTIONS_COMPANY_NAME`, `_PHONE`, `_TOLL_FREE`, `_EMAIL`, `_WEBSITE`, `_PAY_ADDRESS`, `_LEGAL_ADDRESS` | Yes | Printed in the letters. Copy the test values from your PC's `.env`; a letter with a missing value cannot be released. |
+| `COLLECTIONS_COMPANY_NAME`, `_PHONE`, `_TOLL_FREE`, `_EMAIL`, `_WEBSITE`, `_PAY_ADDRESS`, `_LEGAL_ADDRESS` | Yes | Printed in the letters. Copy the test values from your PC's `.env`; a letter with a missing value cannot be released. If the name or website is missing, the portal's own (`TENANT_DISPLAY_NAME`, `TENANT_WEBSITE`) is used. |
 | `COLLECTIONS_CALLS_PER_DAY` | Optional | `30,100` = 30 calls for each person, 100 for everyone, in 24 hours |
 | `COLLECTIONS_REPLIES_PER_DAY` | Optional | `50,200`, same idea |
 

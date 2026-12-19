@@ -17,6 +17,7 @@ from utils.email_routing import (
     get_tenant_website,
     get_tenant_address,
     get_tenant_phone,
+    get_tenant_puc_license,
 )
 from fastapi import UploadFile, File as FastAPIFile
 import pandas as pd
@@ -619,11 +620,14 @@ async def generate_welcome_letter_pdf(
     # Header
     story.append(
         Paragraph(
-            '<font color="black">Ameri</font><font color="red">Power</font>',
+            get_tenant_display_name(),
             header_style,
         )
     )
-    story.append(Paragraph("PUCT #10076", puct_style))
+    if get_tenant_puc_license():
+        story.append(Paragraph(f"PUCT #{get_tenant_puc_license()}", puct_style))
+    else:
+        story.append(Spacer(1, 0.25 * inch))
     story.append(Spacer(1, 0.2 * inch))
 
     # Address block
@@ -917,11 +921,14 @@ def _build_welcome_pdf(payload: dict, buffer: io.BytesIO):
 
     story.append(
         Paragraph(
-            "<b><font size=28>Ameri<font color='red'>Power</font></font></b>",
+            f"<b><font size=28>{get_tenant_display_name()}</font></b>",
             styles["Normal"],
         )
     )
-    story.append(Paragraph("PUCT #10076", styles["Normal"]))
+    if get_tenant_puc_license():
+        story.append(Paragraph(f"PUCT #{get_tenant_puc_license()}", styles["Normal"]))
+    else:
+        story.append(Spacer(1, 0.25 * inch))
     story.append(Spacer(1, 0.2 * inch))
     story.append(Paragraph(f"<b>{company_name}</b>", styles["Normal"]))
     if sname:

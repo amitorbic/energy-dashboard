@@ -24,7 +24,7 @@ from openpyxl.styles import PatternFill, Font, Alignment
 from io import BytesIO
 from email import encoders
 import os
-from utils.email_routing import get_tenant_email
+from utils.email_routing import get_tenant_display_name, get_tenant_email
 
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = int(os.getenv("SMTP_PORT", 465))
@@ -709,7 +709,7 @@ def _build_email_body(exc: dict, com: dict, upload_date) -> str:
         "Sub Bill Mode": "sub_bill_mode",
     }
 
-    _billing_co = os.getenv("TENANT_COMPANY_NAME", "AmeriPower")
+    _billing_co = get_tenant_display_name()
     html = f"""
     <html><body style="font-family:Arial,sans-serif;font-size:13px;color:#222;max-width:900px;margin:0 auto;">
     <div style="background:#1F4E79;padding:16px 24px;border-radius:6px 6px 0 0;">

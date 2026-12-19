@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 _ERCOT_DUNS    = "183529049"
 _ERCOT_NAME    = "ERCOT"
 _MARKETER_DUNS = "140780003"
-_MARKETER_NAME = "AMERIPOWER"
+_MARKETER_NAME = "ORBIC"
 _TDSP_DUNS     = "1039940674000"
 _TDSP_NAME     = "ONCOR"
 
@@ -69,25 +69,25 @@ _810_L_ROW = (
 # _P867. '{tracking}', '{esi}', '{qty}', '{meter}', '{start}', '{end}' are the
 # only substituted positions (indices 5, 14, 25/26/34-dependent, 26, 50, 52).
 _867_ROW_SU_KHMON = (
-    "D~867~867_03~ORIGINAL~NONINTERVAL~{tracking}~~{txn}~140780003~AMERIPOWER~"
+    "D~867~867_03~ORIGINAL~NONINTERVAL~{tracking}~~{txn}~140780003~ORBIC~"
     "1039940674000~ONCOR~183529049~ERCOT~{esi}~~~E~~~~SU~"
     "NON INTERVAL USAGE OR METERED SUMMARY~KA~QUANTITY ESTIMATED~{kwh}~~~~~~51~"
     "TOTAL/MAX_DEMAND~{kwh}~KHMON~~~~~~~~~~~~~~~~{start}~~{end}~~~~~~O1~TDSP Reason~~N~000~001"
 )
 _867_ROW_SU_K4MON = (
-    "D~867~867_03~ORIGINAL~NONINTERVAL~{tracking}~~{txn}~140780003~AMERIPOWER~"
+    "D~867~867_03~ORIGINAL~NONINTERVAL~{tracking}~~{txn}~140780003~ORBIC~"
     "1039940674000~ONCOR~183529049~ERCOT~{esi}~~~E~~~~SU~"
     "NON INTERVAL USAGE OR METERED SUMMARY~KA~QUANTITY ESTIMATED~{kw}~~~~~~51~"
     "TOTAL/MAX_DEMAND~{kw}~K4MON~~~~~~~~~~~~~~~~{start}~~{end}~~~~~~O1~TDSP Reason~~N~000~001"
 )
 _867_ROW_PL_KHMON = (
-    "D~867~867_03~ORIGINAL~NONINTERVAL~{tracking}~~{txn}~140780003~AMERIPOWER~"
+    "D~867~867_03~ORIGINAL~NONINTERVAL~{tracking}~~{txn}~140780003~ORBIC~"
     "1039940674000~ONCOR~183529049~ERCOT~{esi}~~~E~~~~PL~NON INTERVAL DETAIL~KA~"
     "QUANTITY ESTIMATED~{kwh}~{meter}~~~A~ADDITIVE~51~TOTAL/MAX_DEMAND~{kwh}~KHMON~"
     "0~ACTUAL~{kwh}~ESTIMATE~1~~~~~~~~~~~{start}~~{end}~~~~~~O1~TDSP Reason~~N~000~001"
 )
 _867_ROW_PL_K4MON = (
-    "D~867~867_03~ORIGINAL~NONINTERVAL~{tracking}~~{txn}~140780003~AMERIPOWER~"
+    "D~867~867_03~ORIGINAL~NONINTERVAL~{tracking}~~{txn}~140780003~ORBIC~"
     "1039940674000~ONCOR~183529049~ERCOT~{esi}~~~E~~~~PL~NON INTERVAL DETAIL~KA~"
     "QUANTITY ESTIMATED~{kw}~{meter}~~~A~ADDITIVE~51~TOTAL/MAX_DEMAND~{kw}~K4MON~"
     "0~ACTUAL~{kw}~ESTIMATE~1~~~~~~~~~~~{start}~~{end}~~~~~~O1~TDSP Reason~~N~000~001"
@@ -98,7 +98,7 @@ _867_ROW_PL_K4MON = (
 # the real sample group whose Invoice_Total_Amount (216.95) matches the sum
 # of its 8 line items exactly.
 _810_ROW = (
-    "D~810~810_02~ORIGINAL~MONTH~{tracking}~1~{txn}~140780003~140780003 - AMERIPOWER~"
+    "D~810~810_02~ORIGINAL~MONTH~{tracking}~1~{txn}~140780003~140780003 - ORBIC~"
     "1039940674000~ONCOR~~~{esi}~~{orig_doc}~E~{due}~1~RATE~D0~~{start}~{end}~A~~~~~C~"
     "{code}~{desc}~{amount}~{rate}~{uom}~{qty}~~{comments}~~~~{invoice_total}"
 )

@@ -26,6 +26,7 @@ import io
 import json
 
 from controllers.email_pricing import build_email_html, send_email_async
+from utils.email_routing import get_tenant_display_name
 
 router = APIRouter(prefix="/bne", tags=["blend-extend"])
 
@@ -735,7 +736,7 @@ async def generate_offer_pdf(payload: BneOfferRequest):
         story.append(Spacer(1, 8))
         story.append(
             Paragraph(
-                "<em>AMERIPOWER LLC APPRECIATES YOUR BUSINESS</em>",
+                f"<em>{get_tenant_display_name().upper()} APPRECIATES YOUR BUSINESS</em>",
                 ParagraphStyle(
                     "center", fontSize=12, alignment=1, fontName="Helvetica-BoldOblique"
                 ),

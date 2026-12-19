@@ -4,6 +4,8 @@ import Layout from "../../components/Layout";
 import { isLoggedIn, getUser } from "../../utils/auth";
 import api from "../../utils/api";
 
+const COMPANY_NAME = process.env.NEXT_PUBLIC_COMPANY_NAME || "ORBIC";
+
 /**
  * Mirrors pricing_offer.php + pricing_offer_form.php.
  *
@@ -135,11 +137,10 @@ export default function OfferPage() {
       {/* Title — mirrors pricing_offer_form.php header */}
       <div className="mb-4">
         <p className="text-2xl font-bold">
-          <span>Ameri</span>
-          <span className="text-red-600">Power</span>
+          {COMPANY_NAME}
         </p>
         <p className="text-lg font-bold text-center mt-1">
-          AmeriPower Pricing Offer Sheet
+          {COMPANY_NAME} Pricing Offer Sheet
         </p>
       </div>
 
@@ -256,7 +257,7 @@ export default function OfferPage() {
           </div>
           <div className="bg-gray-50 px-4 py-3 text-xs leading-6">
             <p className="font-medium">
-              To ensure AmeriPower LLC can accurately serve your energy needs and avoid
+              To ensure {COMPANY_NAME} can accurately serve your energy needs and avoid
               potential cancellation penalty, please ensure the above mentioned ESI ID(s)
               and start dates are correct before signing.
             </p>
@@ -270,7 +271,7 @@ export default function OfferPage() {
                 By signing customer here acknowledges its understanding that regulated
                 TDSP charges are not included in the above pricing quote(s) and will
                 appear in bill as a separate line item. These charges vary based on
-                customer and TDSP. AmeriPower LLC makes no representation or promise
+                customer and TDSP. {COMPANY_NAME} makes no representation or promise
                 regarding TDSP charges.
               </em>
             </p>
@@ -281,7 +282,7 @@ export default function OfferPage() {
         <p className="text-xs text-gray-600">
           Note: This offer shall only become binding &amp; enforceable when executed
           in accordance with the terms &amp; conditions specified in our contract
-          agreement and nothing herein shall be deemed to require AmeriPower LLC to
+          agreement and nothing herein shall be deemed to require {COMPANY_NAME} to
           enter into any such agreement.
         </p>
       </form>

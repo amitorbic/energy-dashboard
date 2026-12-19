@@ -7,7 +7,7 @@ result in the local outbox. Nothing in this module sends anything.
 
 Where the wording comes from
 ----------------------------
-LEGACY       copied from AmeriPower's old PHP collections portal
+LEGACY       copied from the company's old PHP collections portal
              (php_project/past/: dnp_send.php, demand_creator.php,
              demandeft_creator.php, mail_interface.php, *_action.php; and
              php_project/: pd_send.php, payment_plan.php), or from the standard
@@ -29,6 +29,8 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Optional
+
+from utils.email_routing import get_tenant_display_name, get_tenant_website
 
 TEMPLATES_VERSION = "2026.12-13"
 
@@ -52,18 +54,22 @@ MODES = (REVIEW, AUTO)
 # =============================================================================
 
 COMPANY_FIELDS = {
-    "company_name":         ("COLLECTIONS_COMPANY_NAME", "AmeriPower"),
+    "company_name":         ("COLLECTIONS_COMPANY_NAME", get_tenant_display_name),
     "company_phone":        ("COLLECTIONS_COMPANY_PHONE", ""),
     "company_toll_free":    ("COLLECTIONS_COMPANY_TOLL_FREE", ""),
     "company_email":        ("COLLECTIONS_COMPANY_EMAIL", ""),
-    "company_website":      ("COLLECTIONS_COMPANY_WEBSITE", "www.AmeriPower.com"),
+    "company_website":      ("COLLECTIONS_COMPANY_WEBSITE", get_tenant_website),
     "company_pay_address":  ("COLLECTIONS_COMPANY_PAY_ADDRESS", ""),
     "company_legal_address": ("COLLECTIONS_COMPANY_LEGAL_ADDRESS", ""),
 }
 
 
 def company_settings() -> dict[str, str]:
-    return {k: os.getenv(env, default).strip() for k, (env, default) in COMPANY_FIELDS.items()}
+    """Values from the environment; name and website fall back to the portal's own."""
+    return {
+        k: (os.getenv(env) or (default() if callable(default) else default)).strip()
+        for k, (env, default) in COMPANY_FIELDS.items()
+    }
 
 
 # =============================================================================
@@ -142,7 +148,7 @@ _CONFIDENTIAL = (
     "notify us by replying and delete this copy from your system."
 )
 
-# The past-due email (pd_send.php, "Your AmeriPower Account is Past Due"). The
+# The past-due email (pd_send.php, "Your <company> Account is Past Due"). The
 # final reminder uses the same text; only its subject differs.
 _PAST_DUE_BODY = (
     "Dear Customer,\n\n"

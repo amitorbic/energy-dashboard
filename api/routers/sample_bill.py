@@ -2,7 +2,14 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Optional
-from utils.email_routing import get_tenant_email
+from utils.email_routing import (
+    get_tenant_address,
+    get_tenant_display_name,
+    get_tenant_email,
+    get_tenant_phone,
+    get_tenant_puc_license,
+    get_tenant_website,
+)
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import (
     SimpleDocTemplate,
@@ -111,23 +118,28 @@ async def generate_sample_bill(payload: SampleBillRequest):
 
         story = []
 
+        # Company facts differ per REP, so they come from the TENANT_* settings.
+        company = get_tenant_display_name()
+        puc = get_tenant_puc_license()
+        company_lines = [f"<b>{company}</b>"]
+        if get_tenant_address():
+            company_lines.append(get_tenant_address())
+        if puc:
+            company_lines.append(f"PUC License # {puc}")
+
         # ── Header info boxes ──────────────────────────────────────
         header_data = [
             [
-                # ORBIC-specific: legal entity name, mailing address, and PUC license number
-                # all differ per REP. When onboarding a second tenant, replace with
-                # env vars (TENANT_LEGAL_NAME, TENANT_MAILING_ADDRESS, TENANT_PUC_LICENSE)
-                # or a custom template. For now this block is ORBIC-only.
                 Paragraph(
-                    "<b>AmeriPower, LLC</b><br/>P.O. Box 16206<br/>Sugar Land, TX 77496<br/>PUC License # 10076",
+                    "<br/>".join(company_lines),
                     s_small,
                 ),
                 Paragraph(
-                    "<b>Questions or Comments</b><br/>Local: 281-240-0405<br/>Toll-Free: 877-960-5050",
+                    f"<b>Questions or Comments</b><br/>{get_tenant_phone()}",
                     s_small,
                 ),
                 Paragraph(
-                    f"<b>Email:</b> {get_tenant_email('operations')}<br/><b>Web:</b> www.ameripower.com",
+                    f"<b>Email:</b> {get_tenant_email('operations')}<br/><b>Web:</b> {get_tenant_website()}",
                     s_small,
                 ),
                 Paragraph(
@@ -398,17 +410,14 @@ async def generate_sample_bill(payload: SampleBillRequest):
         story.append(Spacer(1, 6))
 
         # ── General Information ───────────────────────────────────
-        # ORBIC-specific: year of registration (2003), PUCT license (10076), and legal
-        # entity name (AmeriPower, LLC) are all tenant-specific facts, not template text.
-        # When onboarding a second tenant, replace this block with per-tenant values.
+        license_line = f"{company} operates under PUCT license # {puc}. " if puc else ""
         story.append(
             Paragraph(
-                "<b><u>General Information:</u></b> AmeriPower, LLC was registered as a Texas REP in 2003 "
-                "and has been operating under PUCT license # 10076. Our proven track record in this industry "
+                f"<b><u>General Information:</u></b> {license_line}Our proven track record in this industry "
                 "will show that we have a fair and balanced contract accompanied by a strong history of excellent "
                 "customer service. The Fixed Energy Price includes energy charges and ERCOT ISO Fees, Nodal charges, "
                 "and RUC. Any and all information contained herein is to be used for informational purposes only. "
-                "Any pricing may be changed at any time at the sole discretion of AmeriPower, LLC.",
+                f"Any pricing may be changed at any time at the sole discretion of {company}.",
                 s_small,
             )
         )

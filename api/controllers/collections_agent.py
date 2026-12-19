@@ -47,7 +47,7 @@ _OPEN = "a.is_paid = 0 AND a.stage NOT IN ('RESOLVED','WRITTEN_OFF')"
 
 
 # Autopay codes in the billing sheet's auto_pay_type column. They differ by
-# company, so they come from the environment; the default is AmeriPower's
+# company, so they come from the environment; the default was
 # (confirmed 2026-12-18): 6 = ACH bank draft, C = credit card, blank = no autopay.
 # Format: COLLECTIONS_AUTOPAY_CODES="6=ACH,C=CARD"
 def autopay_codes() -> dict[str, str]:
