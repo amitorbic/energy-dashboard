@@ -5,6 +5,7 @@ import { useRouter } from "next/router";
 import CommissionLayout from "../components/CommissionLayout";
 import ChatWidget from "../components/ChatWidget";
 import VoiceWidget from "../components/VoiceWidget";
+import PastDueTour from "../components/PastDueTour";
 import { isLoggedIn, isTester } from "../utils/auth";
 
 export default function App({ Component, pageProps }: AppProps) {
@@ -41,6 +42,7 @@ export default function App({ Component, pageProps }: AppProps) {
   return (
     <>
       <Component {...pageProps} />
+      <PastDueTour />
       {showWidget && <ChatWidget />}
       {showWidget && <VoiceWidget />}
     </>

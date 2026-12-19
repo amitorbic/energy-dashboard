@@ -67,10 +67,8 @@ already-provisioned production tenant likely has the same
 needs the same backfill treatment on production once migration 045 lands
 there.
 
-**Production master-DB rename** (`ameripower_master` -> `orbic_master`) is
-explicitly deferred -- needs real VPS access to inventory actual tenant
-`.env` files and check for any external script/monitoring dependency on the
-old name, neither of which is visible from local dev.
+**Production master-DB rename** (`ameripower_master` -> `orbic_master`): done on
+live 2026-12-19. The old database is kept there as a backup.
 
 ## 2a. Portfolio contracts and reference-data sync work (added 2026-10-05)
 

@@ -14,7 +14,7 @@ purchase). Tick them off as you go.
 
 ## Before a second customer
 
-- [ ] Fix the VPS reference-data sync login ("Access denied"): check the DB user/password in the VPS `.env` and `MASTER_DB_NAME=ameripower_master`.
+- [ ] Fix the VPS reference-data sync login ("Access denied"): check the DB user/password in the VPS `.env` and `MASTER_DB_NAME=orbic_master`.
 - [ ] Buy the IPRoyal proxy so the VPS can pull ERCOT itself; until then the PC pull is the only source.
 - [ ] Price and weather scrapers are blocked on live (same ERCOT IP block); they need the proxy too.
 - [ ] `pm2 delete ercot-lfc-scraper` (obsolete) and check `pm2 logs reference-data-reconcile`.

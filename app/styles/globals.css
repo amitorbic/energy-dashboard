@@ -119,3 +119,23 @@
     padding: 8px 12px;
   }
 }
+
+/* Past Due guided tour (components/PastDueTour.tsx) */
+@keyframes tour-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+@keyframes tour-ring {
+  50% { box-shadow: 0 0 0 6px rgba(38, 198, 217, 0.35); }
+}
+.tour-progress {
+  animation: tour-progress linear forwards;
+}
+.tour-ring {
+  animation: tour-ring 1.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-ring {
+    animation: none;
+  }
+}

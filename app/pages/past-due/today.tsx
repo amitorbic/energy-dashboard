@@ -552,12 +552,13 @@ export default function TodayPage() {
             <button
               onClick={() => run("daily")}
               disabled={running}
+              data-tour="run-day"
               className="px-3 py-1 rounded-[var(--r-md)] font-medium disabled:opacity-50"
               style={{ background: "var(--ct-text-primary)", color: "var(--ct-surface)" }}
             >
               {running ? "Working…" : "Run the day"}
             </button>
-            <button onClick={() => setShowRules((s) => !s)} className="px-2 py-0.5 rounded-[var(--r-md)] border" style={btnStyle}>
+            <button data-tour="how-it-decides" onClick={() => setShowRules((s) => !s)} className="px-2 py-0.5 rounded-[var(--r-md)] border" style={btnStyle}>
               {showRules ? "Hide" : "How it decides"}
             </button>
           </div>
@@ -578,6 +579,7 @@ export default function TodayPage() {
           )}
 
           <Stats
+            tour="today-stats"
             items={[
               { label: "To do today", value: q.counts.today },
               { label: "Red flags today", value: q.red_flags, tone: q.red_flags ? "var(--danger-light)" : "var(--ct-text-muted)" },
@@ -588,9 +590,10 @@ export default function TodayPage() {
 
           <Panel
             title="Next step for each account"
+            tour="today-steps"
             note="Red flags first, then by balance and days late. Do the step outside this page, then record it here — the next step is decided right away."
           >
-            <div className="flex flex-wrap gap-2 mb-3">
+            <div data-tour="today-filters" className="flex flex-wrap gap-2 mb-3">
               {(["today", "upcoming", "waiting"] as const).map((b) => (
                 <button
                   key={b}
@@ -624,7 +627,7 @@ export default function TodayPage() {
             </div>
 
             {bucket === "today" && (
-              <div className="flex flex-wrap items-center gap-2 mb-3 text-xs">
+              <div data-tour="today-needs" className="flex flex-wrap items-center gap-2 mb-3 text-xs">
                 <span style={{ color: "var(--ct-text-muted)" }}>Needs a person for:</span>
                 {NEEDS.map((k) => {
                   const count = todayRows.filter((r) => r.need === k).length;

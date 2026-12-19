@@ -132,6 +132,7 @@ export default function RepliesPage() {
         <>
           <Panel
             title="Try a customer email"
+            tour="reply-try"
             note="Demo accounts only: the text goes to OpenAI, so use made-up emails. The result is saved on the account and the answer waits in the Outbox. Nothing is emailed."
           >
             <div className="space-y-2 text-xs max-w-3xl">
@@ -180,7 +181,7 @@ export default function RepliesPage() {
             </div>
           </Panel>
 
-          <Panel title="Emails the agent read" note="The ones a person has to follow up are on top.">
+          <Panel title="Emails the agent read" tour="reply-list" note="The ones a person has to follow up are on top.">
             <Table<ReplyRow>
               rows={data.rows}
               rowKey={(r) => r.id}

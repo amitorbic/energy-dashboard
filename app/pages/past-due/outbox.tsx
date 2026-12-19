@@ -60,7 +60,7 @@ export default function OutboxPage() {
             ]}
           />
           <Panel title="Letters" note="Newest first. Open a letter to read, edit, release or discard it.">
-            <div className="flex gap-2 mb-3">
+            <div data-tour="outbox-tabs" className="flex gap-2 mb-3">
               {TABS.map((t) => (
                 <button
                   key={t}

@@ -7,9 +7,11 @@ import Sidebar, { findProductsForPath } from "./Sidebar";
 interface LayoutProps {
   children: React.ReactNode;
   title?: string;
+  /** Shown at the right end of the title bar. */
+  actions?: React.ReactNode;
 }
 
-export default function Layout({ children, title }: LayoutProps) {
+export default function Layout({ children, title, actions }: LayoutProps) {
   const router = useRouter();
   const [user, setUser] = useState<User | null>(null);
   const [blocked, setBlocked] = useState(false);
@@ -71,6 +73,7 @@ export default function Layout({ children, title }: LayoutProps) {
           ) : (
             <span className="text-[15px] font-semibold" style={{ color: "var(--ct-text-primary)" }}>ORBIC</span>
           )}
+          {actions && <div className="ml-auto shrink-0">{actions}</div>}
         </div>
         <main className="flex-1 px-6 py-6" style={{ color: "var(--ct-text-primary)" }}>
           {blocked ? (

@@ -199,7 +199,7 @@ export default function PastDueDashboard() {
         // Column count follows the content area (a container query), not the
         // screen: two sidebars eat ~450px, so lg:grid-cols-8 squeezed each
         // card to ~85px on a laptop and cut off "$3,713,015.09".
-        <div className="@container mb-6">
+        <div className="@container mb-6" data-tour="dash-cards">
         <div className="grid grid-cols-2 @lg:grid-cols-4 @7xl:grid-cols-8 gap-3">
           {[
             {
@@ -323,7 +323,7 @@ export default function PastDueDashboard() {
       )}
 
       {/* ── Filters + tabs ── */}
-      <div className="rounded-[var(--r-lg)] border px-5 py-4 mb-4" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
+      <div data-tour="dash-filters" className="rounded-[var(--r-lg)] border px-5 py-4 mb-4" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
         {/* Track tabs */}
         <div className="flex max-md:flex-wrap gap-1 mb-4 border-b -mx-5 px-5" style={{ borderColor: "var(--ct-border-default)" }}>
           {(["ALL", "ACTIVE", "INACTIVE"] as const).map((t) => (

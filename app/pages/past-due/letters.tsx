@@ -108,11 +108,11 @@ export default function LettersPage() {
               </p>
             )}
           </div>
-          {GROUPS.map((g) => {
+          {GROUPS.map((g, i) => {
             const list = data.templates.filter(g.pick);
             if (!list.length) return null;
             return (
-              <Panel key={g.title} title={g.title}>
+              <Panel key={g.title} title={g.title} tour={i === 0 ? "letters" : undefined}>
                 {list.map((t) => (
                   <TemplateCard key={t.key} t={t} isManager={data.is_manager} onMode={setMode} />
                 ))}

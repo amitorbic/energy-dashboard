@@ -66,6 +66,7 @@ export default function CallsPage() {
       {rows && (
         <Panel
           title="Calls the agent made"
+          tour="calls"
           note="Only test calls on demo accounts so far: no phone is dialed. Calls a person has to follow up are on top."
         >
           <Table<CallRow>

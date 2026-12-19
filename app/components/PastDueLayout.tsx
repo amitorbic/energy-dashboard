@@ -1,6 +1,8 @@
 import React from "react";
 import Layout from "./Layout";
 import SectionNav, { SectionNavLink } from "./SectionNav";
+import { openPastDueTour } from "./PastDueTour";
+import { CirclePlay } from "lucide-react";
 import { useRouter } from "next/router";
 import { useEffect, useState } from "react";
 import { isTester } from "../utils/auth";
@@ -44,7 +46,21 @@ export default function PastDueLayout({ children, title }: Props) {
   ];
 
   return (
-    <Layout title={title}>
+    <Layout
+      title={title}
+      actions={
+        <button
+          type="button"
+          onClick={openPastDueTour}
+          data-tour="show-me-around"
+          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[var(--r-md)] border px-2.5 py-1 max-md:py-2 text-xs font-medium hover:bg-[var(--ct-surface-hover)]"
+          style={{ borderColor: "var(--ct-border-default)", color: "var(--ct-text-secondary)" }}
+        >
+          <CirclePlay size={14} aria-hidden />
+          Show me around
+        </button>
+      }
+    >
       <div className="flex flex-col md:flex-row gap-0 -mx-6 -mt-6 min-h-full">
         <SectionNav links={LINKS} title="Past Due Portal" />
         <div className="flex-1 p-4 md:p-6 min-w-0">{children}</div>

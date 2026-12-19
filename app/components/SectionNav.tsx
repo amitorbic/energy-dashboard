@@ -39,6 +39,7 @@ export default function SectionNav({ links, groups, title }: Props) {
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
+        data-tour-nav-toggle
         className="md:hidden w-full flex items-center justify-between px-4 py-3 text-sm"
         style={{ color: "var(--ct-text-secondary)" }}
       >
@@ -93,6 +94,7 @@ export default function SectionNav({ links, groups, title }: Props) {
               <Link
                 key={item.href}
                 href={item.href}
+                data-tour-nav={item.href}
                 onClick={() => setOpen(false)}
                 className="flex items-center gap-2 px-4 py-2 max-md:py-3 text-[12.5px] max-md:text-sm transition-colors"
                 style={

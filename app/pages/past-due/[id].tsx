@@ -612,7 +612,7 @@ export default function AccountDetailPage() {
         {/* ── Left: Account info + actions ── */}
         <div className="space-y-4">
           {/* Identity card */}
-          <div className="rounded-[var(--r-lg)] border p-5" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
+          <div data-tour="acct-info" className="rounded-[var(--r-lg)] border p-5" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
             <div className="flex items-start justify-between mb-3">
               <div>
                 <h2 className="text-base font-semibold" style={{ color: "var(--ct-text-primary)" }}>
@@ -721,7 +721,7 @@ export default function AccountDetailPage() {
           </div>
 
           {/* Balance card */}
-          <div className="rounded-[var(--r-lg)] border p-5" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
+          <div data-tour="acct-balance" className="rounded-[var(--r-lg)] border p-5" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
             <h3 className="text-sm font-medium mb-3" style={{ color: "var(--ct-text-secondary)" }}>Balance</h3>
             <div className="space-y-2">
               <div className="flex justify-between items-center">
@@ -771,7 +771,7 @@ export default function AccountDetailPage() {
           </div>
 
           {/* Actions card */}
-          <div className="rounded-[var(--r-lg)] border p-5" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
+          <div data-tour="acct-actions" className="rounded-[var(--r-lg)] border p-5" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
             <h3 className="text-sm font-medium mb-3" style={{ color: "var(--ct-text-secondary)" }}>Actions</h3>
             <div className="space-y-2">
               <button
@@ -810,7 +810,7 @@ export default function AccountDetailPage() {
         </div>
 
         {/* ── Right: Timeline ── */}
-        <div className="lg:col-span-2">
+        <div className="lg:col-span-2" data-tour="acct-timeline">
           <div className="rounded-[var(--r-lg)] border overflow-hidden" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
             <div className="px-5 py-4 border-b flex items-center justify-between" style={{ borderColor: "var(--ct-border-default)" }}>
               <h3 className="text-sm font-medium" style={{ color: "var(--ct-text-secondary)" }}>

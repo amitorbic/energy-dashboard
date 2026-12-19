@@ -23,14 +23,18 @@ export const label = (s: string | null | undefined) =>
 export function Panel({
   title,
   note,
+  tour,
   children,
 }: {
   title: string;
   note?: React.ReactNode;
+  /** Name the guided tour (PastDueTour) points at. */
+  tour?: string;
   children: React.ReactNode;
 }) {
   return (
     <section
+      data-tour={tour}
       className="rounded-[var(--r-lg)] border px-4 md:px-5 py-4 mb-5"
       style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}
     >
@@ -49,9 +53,9 @@ export function Panel({
   );
 }
 
-export function Stats({ items }: { items: { label: string; value: React.ReactNode; tone?: string }[] }) {
+export function Stats({ items, tour }: { items: { label: string; value: React.ReactNode; tone?: string }[]; tour?: string }) {
   return (
-    <div className="@container mb-5">
+    <div className="@container mb-5" data-tour={tour}>
       <div className="grid grid-cols-2 @lg:grid-cols-4 gap-3">
         {items.map((s) => (
           <div
