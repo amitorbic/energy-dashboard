@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/router";
-import { User, hasModule } from "../utils/auth";
+import { User } from "../utils/auth";
 import { ModuleKey } from "../config/products";
 
 export interface NavItem {
@@ -189,6 +189,7 @@ interface Props {
 export default function Sidebar({ user, onLogout }: Props) {
   const router = useRouter();
   const isAdmin = user?.role === "1";
+  const tester = user?.role === "9";
 
   return (
     <nav
@@ -220,10 +221,12 @@ export default function Sidebar({ user, onLogout }: Props) {
       </Link>
 
       <div className="flex-1">
-        {SECTIONS.filter((s) => !s.adminOnly || isAdmin)
+        {/* `user` is empty until the page has loaded: the server cannot know who is logged in */}
+        {(user ? SECTIONS : []).filter((s) => !s.adminOnly || isAdmin)
           .map((section) => ({
             ...section,
-            items: section.items.filter((item) => !item.product || hasModule(item.product)),
+            items: section.items.filter((item) =>
+              tester ? item.href === "/past-due" : !item.product || !user?.modules || user.modules.includes(item.product)),
           }))
           .filter((section) => section.items.length > 0)
           .map((section) => (

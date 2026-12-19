@@ -2,6 +2,8 @@ import React from "react";
 import Layout from "./Layout";
 import SectionNav, { SectionNavLink } from "./SectionNav";
 import { useRouter } from "next/router";
+import { useEffect, useState } from "react";
+import { isTester } from "../utils/auth";
 
 interface Props {
   children: React.ReactNode;
@@ -10,6 +12,8 @@ interface Props {
 
 export default function PastDueLayout({ children, title }: Props) {
   const router = useRouter();
+  const [tester, setTester] = useState(false);
+  useEffect(() => setTester(isTester()), []);
 
   const isActive = (href: string) => {
     if (href === "/past-due")
@@ -24,14 +28,19 @@ export default function PastDueLayout({ children, title }: Props) {
   };
 
   const LINKS: SectionNavLink[] = [
+    { label: "Today", href: "/past-due/today" },
+    { label: "Calls", href: "/past-due/calls" },
+    { label: "Replies", href: "/past-due/replies" },
+    { label: "Outbox", href: "/past-due/outbox" },
+    { label: "Letters", href: "/past-due/letters" },
     { label: "Dashboard", href: "/past-due", active: isActive("/past-due") },
     { label: "Active Accounts", href: "/past-due?track=ACTIVE", active: isActive("/past-due?track=ACTIVE") },
     { label: "Inactive / Collections", href: "/past-due?track=INACTIVE", active: isActive("/past-due?track=INACTIVE") },
     { label: "Approval Queue", href: "/past-due/approvals" },
-    { label: "Import AR Sheet", href: "/past-due/upload" },
-    { label: "ARR Exposure", href: "/past-due/reports/arr", comingSoon: true },
-    { label: "Aging Report", href: "/past-due/reports/aging", comingSoon: true },
-    { label: "ETF Open", href: "/past-due/reports/etf", comingSoon: true },
+    ...(tester ? [] : [{ label: "Import AR Sheet", href: "/past-due/upload" }]),
+    { label: "ARR Exposure", href: "/past-due/reports/arr" },
+    { label: "Aging Report", href: "/past-due/reports/aging" },
+    { label: "ETF Open", href: "/past-due/reports/etf" },
   ];
 
   return (

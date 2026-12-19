@@ -13,9 +13,11 @@ import io
 import os
 import json
 import tempfile
+from datetime import date
 import re
 
 from utils.database import get_db
+from utils import ar_intake
 from middleware.auth import require_auth
 
 # Every route needs a logged-in user; _require_file_type_access then checks
@@ -74,6 +76,23 @@ os.makedirs(TEMP_UPLOAD_DIR, exist_ok=True)
 # Processors are registered at the bottom of this file.
 # =============================================================================
 
+_AR_SNAPSHOT_FIELDS = [
+    "first_name",
+    "last_name",
+    "current_due",
+    "aging_0_10",
+    "aging_11_30",
+    "aging_1_30",
+    "aging_31_60",
+    "aging_61_90",
+    "aging_91_120",
+    "aging_90_plus",
+    "aging_121_150",
+    "aging_151_180",
+    "aging_180_plus",
+    "category",
+]
+
 FILE_TYPE_CONFIG = {
     "AR_SHEET": {
         "label": "AR Summary Sheet",
@@ -87,6 +106,11 @@ FILE_TYPE_CONFIG = {
             "premise_address",
             "track",
             "stage",
+            "last_payment_date",
+            "last_payment_amount",
+            # Kept in the weekly snapshot (collections_ar_snapshot), which is
+            # what roll rates / cure rates are learned from.
+            *_AR_SNAPSHOT_FIELDS,
         ],
     },
     "PAYMENT_SHEET": {
@@ -114,7 +138,9 @@ ALL_SYSTEM_FIELDS = {
     "customer_email": {"label": "Email"},
     "customer_phone": {"label": "Phone"},
     "premise_address": {"label": "Address"},
-    "track": {"label": "Track (ACTIVE/INACTIVE)"},
+    "track": {"label": "Customer status / track (A, I, ACTIVE, INACTIVE)"},
+    "last_payment_date": {"label": "Last payment date"},
+    "last_payment_amount": {"label": "Last payment amount"},
     "stage": {"label": "Stage"},
     # Payment sheet
     "amount": {"label": "Payment amount"},
@@ -126,9 +152,45 @@ ALL_SYSTEM_FIELDS = {
     "invoice_date": {"label": "Invoice date"},
     "due_date": {"label": "Due date"},
     "usage_kwh": {"label": "Usage (kWh)"},
+    # AR snapshot fields
+    **{f: {"label": ar_intake.AR_FIELDS[f][0]} for f in _AR_SNAPSHOT_FIELDS},
     # Always available
     "skip": {"label": "— Skip this column —"},
 }
+
+
+# ar_intake has finer fields than the importer stores; these carry over.
+_AR_FIELD_ALIASES = {"customer_status": "track"}
+
+
+async def _ar_layouts(db: AsyncSession) -> dict:
+    """Approved AR layouts: {fingerprint: {"headers": [...], "mapping": {...}}}."""
+    rows = (
+        await db.execute(text("SELECT fingerprint, headers, mapping FROM collections_ar_layouts"))
+    ).fetchall()
+    return {r[0]: {"headers": json.loads(r[1]), "mapping": json.loads(r[2])} for r in rows}
+
+
+async def _latest_ar_as_of(db: AsyncSession):
+    return (await db.execute(text("SELECT MAX(as_of) FROM collections_ar_imports"))).scalar()
+
+
+def _parse_as_of(v):
+    try:
+        return date.fromisoformat(str(v)[:10]) if v else None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="as_of must be YYYY-MM-DD")
+
+
+def _read_table(path: str) -> "pd.DataFrame":
+    """Whole first sheet, every cell as text.
+
+    Letting pandas guess types turns a 22-digit ESIID into a float
+    (1.0443720000e+21) and silently corrupts the account key.
+    """
+    if path.lower().endswith(".csv"):
+        return pd.read_csv(path, dtype=str, keep_default_na=False, na_values=[""])
+    return pd.read_excel(path, dtype=str)
 
 
 # =============================================================================
@@ -223,20 +285,6 @@ async def detect_columns(
 
     content = await file.read()
 
-    try:
-        if file.filename.lower().endswith(".csv"):
-            df_sample = pd.read_csv(io.BytesIO(content), nrows=5)
-            df_full = pd.read_csv(io.BytesIO(content))
-        else:
-            df_sample = pd.read_excel(io.BytesIO(content), nrows=5)
-            df_full = pd.read_excel(io.BytesIO(content))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Could not parse file: {e}")
-
-    columns = list(df_sample.columns)
-    sample_rows = df_sample.fillna("").astype(str).to_dict(orient="records")
-    total_rows = len(df_full)
-
     # Save file to temp dir with a unique key
     import uuid
 
@@ -246,18 +294,120 @@ async def detect_columns(
     with open(temp_path, "wb") as f:
         f.write(content)
 
-    # Load saved mapping for this file_type
-    result = await db.execute(
-        text("SELECT mapping FROM column_mappings WHERE file_type = :ft LIMIT 1"),
-        {"ft": file_type},
-    )
-    row = result.fetchone()
-    saved_mapping = json.loads(row[0]) if row and row[0] else None
+    # Billing sheets are plain data. Macro / embedded-object files are how
+    # malware arrives in this channel ("past due invoice.xls"): refuse them.
+    if ext != ".csv":
+        why = ar_intake.active_content(temp_path)
+        if why:
+            os.remove(temp_path)
+            raise HTTPException(
+                status_code=400,
+                detail=f"File refused: it contains active content ({why}). "
+                "Export the sheet as plain .xlsx or .csv and upload that.",
+            )
 
-    # Auto-detect if no saved mapping
-    suggested_mapping = saved_mapping or auto_detect_mapping(columns, file_type)
+    try:
+        df_full = _read_table(temp_path)
+    except Exception as e:
+        os.remove(temp_path)
+        raise HTTPException(status_code=400, detail=f"Could not parse file: {e}")
+
+    columns = list(df_full.columns)
+    sample_rows = df_full.head(5).fillna("").astype(str).to_dict(orient="records")
+    total_rows = len(df_full)
+
+    # Load saved mapping for this file_type. AR sheets keep one mapping per
+    # layout (collections_ar_layouts, looked up below); a single mapping
+    # reused across layouts is how a customer id got mapped as the ESIID.
+    saved_mapping = None
+    if file_type != "AR_SHEET":
+        result = await db.execute(
+            text("SELECT mapping FROM column_mappings WHERE file_type = :ft LIMIT 1"),
+            {"ft": file_type},
+        )
+        row = result.fetchone()
+        saved_mapping = json.loads(row[0]) if row and row[0] else None
 
     config = FILE_TYPE_CONFIG[file_type]
+    warnings: list[str] = []
+    ar_extra: dict = {}
+    column_notes: dict = {}
+
+    if file_type == "AR_SHEET":
+        # Evidence-based proposal: header words AND value shapes must agree,
+        # and the key columns are decided by shape (tested on 300+ weekly sheets).
+        data = df_full.where(df_full.notna(), None).values.tolist()
+        profiles = ar_intake.profile(columns, data)
+        proposals = ar_intake.propose_mapping(profiles)
+        allowed = set(config["required"] + config["optional"])
+        proposed = {}
+        for pr in proposals:
+            field = _AR_FIELD_ALIASES.get(pr.field, pr.field)
+            proposed[pr.column] = field if field in allowed else "skip"
+            if pr.field != "skip":
+                column_notes[pr.column] = {
+                    "field": pr.field,
+                    "confidence": pr.confidence,
+                    "evidence": pr.evidence,
+                }
+        warnings = ar_intake.mapping_warnings(proposals, profiles)
+
+        # A layout approved before wins over the legacy single AR mapping.
+        fp = ar_intake.fingerprint(columns)
+        layouts = await _ar_layouts(db)
+        if fp in layouts:
+            saved_mapping = layouts[fp]["mapping"]
+        else:
+            near, sim = ar_intake.match_layout(
+                columns, {k: v["headers"] for k, v in layouts.items()}
+            )
+            if near and sim >= 0.8:
+                base = layouts[near]["mapping"]
+                d = ar_intake.drift(base, profiles)
+                saved_mapping = {
+                    c: base.get(c, proposed.get(c, "skip")) for c in columns
+                }
+                if d.new:
+                    warnings.append(
+                        "New columns since this layout was approved: "
+                        + ", ".join(d.new) + " (proposed below)."
+                    )
+                if d.missing:
+                    warnings.append(
+                        "Columns gone since last time: " + ", ".join(d.missing) + "."
+                    )
+                if d.shape_changed:
+                    warnings.append(
+                        "Values no longer fit their mapping: "
+                        + ", ".join(d.shape_changed) + "."
+                    )
+        if saved_mapping:
+            problem = ar_intake.key_column_problem(saved_mapping, profiles)
+            if problem:
+                warnings.insert(
+                    0,
+                    f"Saved mapping not used: {problem}. Showing a fresh proposal "
+                    "instead. Check it, then tick 'save mapping'.",
+                )
+                saved_mapping = None
+        guessed = ar_intake.sheet_date(file.filename)
+        as_of = guessed or date.today()
+        latest = await _latest_ar_as_of(db)
+        if latest and as_of < latest:
+            warnings.append(
+                f"Week {as_of} is older than the latest imported week ({latest}): "
+                "it will be kept as history only, current balances stay as they are."
+            )
+        ar_extra = {
+            "fingerprint": fp,
+            "as_of": as_of.isoformat(),
+            "as_of_guessed": guessed is not None,
+            "latest_as_of": latest.isoformat() if latest else None,
+        }
+        suggested_mapping = saved_mapping or proposed
+    else:
+        suggested_mapping = saved_mapping or auto_detect_mapping(columns, file_type)
+        ar_extra = {}
 
     return {
         "file_key": file_key,
@@ -268,6 +418,9 @@ async def detect_columns(
         "total_rows": total_rows,
         "suggested_mapping": suggested_mapping,
         "is_saved_mapping": saved_mapping is not None,
+        "warnings": warnings,
+        "column_notes": column_notes,
+        **ar_extra,
         "required_fields": config["required"],
         "optional_fields": config["optional"],
         "system_fields": [
@@ -303,6 +456,23 @@ async def save_mapping(
     if not mapping:
         raise HTTPException(status_code=400, detail="Mapping cannot be empty")
 
+    if file_type == "AR_SHEET":
+        # The mapping lists every column of the sheet (skips included), so
+        # its keys are the layout.
+        columns = list(mapping.keys())
+        await db.execute(
+            text(
+                """
+                INSERT INTO collections_ar_layouts (fingerprint, headers, mapping, approved_by)
+                VALUES (:fp, :h, :m, :by)
+                ON DUPLICATE KEY UPDATE headers = :h, mapping = :m, approved_by = :by
+            """
+            ),
+            {"fp": ar_intake.fingerprint(columns), "h": json.dumps(columns),
+             "m": json.dumps(mapping), "by": _actor(user)},
+        )
+        await db.commit()
+        return {"status": "saved", "file_type": file_type}
     await db.execute(
         text(
             """
@@ -363,16 +533,13 @@ async def commit_import(
 
     # Read file
     try:
-        if ext == ".csv":
-            df = pd.read_csv(temp_path)
-        else:
-            df = pd.read_excel(temp_path)
+        df = _read_table(temp_path)
         raw_rows = df.fillna("").astype(str).to_dict(orient="records")
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Could not read file: {e}")
 
-    # Save mapping if requested
-    if save:
+    # Save mapping if requested (AR sheets: per layout, further down)
+    if save and file_type != "AR_SHEET":
         await db.execute(
             text(
                 """
@@ -387,8 +554,48 @@ async def commit_import(
     # Apply mapping to rows
     mapped_rows = _apply_mapping(raw_rows, mapping, file_type)
 
-    # Route to the appropriate processor
-    result = await _process(db, file_type, mapped_rows, _actor(user))
+    if file_type == "AR_SHEET":
+        columns = list(df.columns)
+        fp = ar_intake.fingerprint(columns)
+        if save:
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO collections_ar_layouts (fingerprint, headers, mapping, approved_by)
+                    VALUES (:fp, :h, :m, :by)
+                    ON DUPLICATE KEY UPDATE headers = :h, mapping = :m, approved_by = :by
+                """
+                ),
+                {"fp": fp, "h": json.dumps([str(c) for c in columns]),
+                 "m": json.dumps(mapping), "by": _actor(user)},
+            )
+        as_of = _parse_as_of(payload.get("as_of")) or ar_intake.sheet_date(filename) or date.today()
+        from controllers.collections import process_ar_import, record_ar_snapshot
+
+        latest = await _latest_ar_as_of(db)
+        history_only = bool(latest and as_of < latest)
+        if history_only:
+            stats = {"created": 0, "updated": 0, "skipped": 0, "errors": []}
+        else:
+            stats = await process_ar_import(db, mapped_rows, _actor(user))
+        snap = await record_ar_snapshot(
+            db, mapped_rows, as_of=as_of, filename=filename, fingerprint=fp,
+            actor=_actor(user), stats=stats, source="UPLOAD",
+        )
+        result = {
+            "file_type": "AR_SHEET",
+            "status": "COMPLETED" if not stats["errors"] else "COMPLETED_WITH_ERRORS",
+            "created": stats["created"],
+            "updated": stats["updated"],
+            "skipped": stats["skipped"],
+            "errors": stats["errors"],
+            "as_of": as_of.isoformat(),
+            "history_only": history_only,
+            "snapshot_lines": snap["lines"],
+        }
+    else:
+        # Route to the appropriate processor
+        result = await _process(db, file_type, mapped_rows, _actor(user))
 
     # Cleanup temp file
     try:
@@ -424,6 +631,9 @@ def _apply_mapping(raw_rows: list, mapping: dict, file_type: str) -> list:
             if dest_field in (
                 "usage_balance",
                 "etf_amount",
+                "last_payment_amount",
+                "current_due",
+                *[f for f in _AR_SNAPSHOT_FIELDS if f.startswith("aging_")],
                 "amount",
                 "invoice_amount",
             ):

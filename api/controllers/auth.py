@@ -2,6 +2,7 @@ import hashlib
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 from models.schemas import LoginRequest, LoginResponse
+from utils import tester_access
 from utils.jwt_util import create_token
 from utils.tenant_module_config import get_configured_modules
 
@@ -13,6 +14,14 @@ from utils.tenant_module_config import get_configured_modules
 def md5_hash(password: str) -> str:
     """Match PHP MD5 password hashing."""
     return hashlib.md5(password.encode()).hexdigest()
+
+
+def _modules_for(role) -> list[str]:
+    """The company's modules; a tester gets only the ones the test needs."""
+    modules = get_configured_modules()
+    if tester_access.is_tester(role):
+        return [m for m in modules if m in tester_access.TESTER_MODULES]
+    return modules
 
 
 async def login_user(
@@ -45,7 +54,7 @@ async def login_user(
     # docs/ORBIC_PRODUCT_MODULARIZATION_SCOPE.md section 15. Missing/empty
     # TENANT_MODULES, "enterprise", or an all-unknown value all fail open to
     # every module, never a lockout. See utils/tenant_module_config.py.
-    modules = get_configured_modules()
+    modules = _modules_for(user.role)
     must_change_password = bool(user.must_change_password)
 
     token = create_token(
@@ -103,7 +112,7 @@ async def change_password(
     )
     await db.commit()
 
-    modules = get_configured_modules()
+    modules = _modules_for(user.role)
     token = create_token(
         user_id=user.uid,
         username=user.name,

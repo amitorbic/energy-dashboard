@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import OpenAI from "openai";
+import { refuseAiUse } from "../../utils/serverAuth";
 
 export const config = { api: { bodyParser: { sizeLimit: "10mb" } } };
 
@@ -608,6 +609,8 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   };
 
   if (!token) return res.status(401).json({ error: "Unauthorized" });
+  const refused = await refuseAiUse(token);
+  if (refused) return res.status(refused.status).json({ error: refused.error });
   if (!data || !filename) return res.status(400).json({ error: "Missing file data or filename" });
 
   try {

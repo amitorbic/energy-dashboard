@@ -29,6 +29,18 @@ interface DetectResponse {
   total_rows: number;
   suggested_mapping: Record<string, string>;
   is_saved_mapping: boolean;
+  // AR sheets: things to check before importing, and why each column was
+  // proposed (header + value-shape evidence).
+  warnings?: string[];
+  column_notes?: Record<
+    string,
+    { field: string; confidence: number; evidence: string }
+  >;
+  // AR sheets: the week the sheet describes (guessed from the file name,
+  // else today) and the latest week already imported.
+  as_of?: string;
+  as_of_guessed?: boolean;
+  latest_as_of?: string | null;
   required_fields: string[];
   optional_fields: string[];
   system_fields: SystemField[];
@@ -41,6 +53,9 @@ export interface ImportResult {
   updated?: number;
   processed?: number;
   skipped?: number;
+  as_of?: string;
+  history_only?: boolean;
+  snapshot_lines?: number;
   errors: Array<{ row: number; esiid: string; error: string }>;
 }
 
@@ -63,6 +78,7 @@ export default function ColumnMapper({
   const [detected, setDetected] = useState<DetectResponse | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [saveMapping, setSaveMapping] = useState(true);
+  const [asOf, setAsOf] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   // ── Upload + detect ────────────────────────────────────────────────────
@@ -85,6 +101,7 @@ export default function ColumnMapper({
         const data: DetectResponse = res.data;
         setDetected(data);
         setMapping(data.suggested_mapping);
+        setAsOf(data.as_of ?? "");
         setStep("map");
       } catch (e: unknown) {
         const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
@@ -138,6 +155,7 @@ export default function ColumnMapper({
         filename: detected.filename,
         mapping,
         save_mapping: saveMapping,
+        ...(detected.as_of ? { as_of: asOf } : {}),
       });
       const result: ImportResult = res.data;
       onComplete(result);
@@ -250,7 +268,7 @@ export default function ColumnMapper({
               </button>
               <button
                 onClick={handleCommit}
-                disabled={!allRequiredMapped || committing}
+                disabled={!allRequiredMapped || committing || (!!detected.as_of && !asOf)}
                 className="px-4 py-1.5 text-sm bg-sky-500 hover:bg-sky-600 text-white rounded font-medium disabled:opacity-40 transition-colors"
               >
                 Import {detected.total_rows.toLocaleString()} rows
@@ -261,6 +279,45 @@ export default function ColumnMapper({
           {error && (
             <div className="bg-red-50 border border-red-200 rounded p-3 text-sm text-red-600">
               {error}
+            </div>
+          )}
+
+          {detected.warnings && detected.warnings.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded p-3 text-sm text-amber-800">
+              <p className="font-medium mb-1">Check before importing</p>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {detected.warnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {detected.as_of && (
+            <div className="bg-white rounded-lg border border-gray-200 p-3 flex flex-wrap items-center gap-3 text-sm">
+              <label htmlFor="ar-as-of" className="font-medium text-gray-700">
+                Week of
+              </label>
+              <input
+                id="ar-as-of"
+                type="date"
+                value={asOf}
+                onChange={(e) => setAsOf(e.target.value)}
+                className="border border-gray-300 rounded px-2 py-1 text-sm"
+              />
+              <span className="text-xs text-gray-500">
+                {detected.as_of_guessed
+                  ? "Read from the file name. Correct it if it is wrong."
+                  : "No date in the file name, so today is used. Set the week this sheet is for."}
+                {detected.latest_as_of &&
+                  ` Latest week imported: ${detected.latest_as_of}.`}
+              </span>
+              {detected.latest_as_of && asOf && asOf < detected.latest_as_of && (
+                <span className="text-xs text-amber-700 w-full">
+                  Older than the latest week: kept as history only, current
+                  balances will not change.
+                </span>
+              )}
             </div>
           )}
 
@@ -317,6 +374,22 @@ export default function ColumnMapper({
                           e.g. {detected.sample_rows[0][col]}
                         </p>
                       )}
+                      {detected.column_notes?.[col] &&
+                        !detected.is_saved_mapping && (
+                          <p
+                            className={`text-xs truncate ${
+                              detected.column_notes[col].confidence < 0.7
+                                ? "text-amber-600"
+                                : "text-gray-400"
+                            }`}
+                            title={detected.column_notes[col].evidence}
+                          >
+                            {Math.round(
+                              detected.column_notes[col].confidence * 100,
+                            )}
+                            % sure · {detected.column_notes[col].evidence}
+                          </p>
+                        )}
                     </div>
                     <select
                       value={currentVal}

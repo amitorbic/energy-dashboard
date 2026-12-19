@@ -46,6 +46,12 @@ export function isAdmin(): boolean {
   return getRole() === '1';
 }
 
+// An outside tester of the collections agent. The backend enforces what they can
+// reach (api/utils/tester_access.py); pages only use this to leave out what they can't.
+export function isTester(): boolean {
+  return getRole() === '9';
+}
+
 // Fail-open: no `modules` on the user (legacy token, or entitlements not yet
 // configured for this tenant) means unrestricted/full access.
 export function hasModule(moduleKey: string): boolean {

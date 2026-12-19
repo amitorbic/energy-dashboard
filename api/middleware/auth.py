@@ -1,6 +1,7 @@
 import os
 from fastapi import HTTPException, Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from utils import tester_access
 from utils.jwt_util import verify_token
 
 security = HTTPBearer()
@@ -30,6 +31,7 @@ async def require_auth(
          of auth/session endpoints are reachable -- every other protected route
          403s until the password is changed (see change-password's re-issued
          token). Legacy tokens without this claim are unaffected.
+      4. A tester (role 9) reaches only what utils/tester_access.py opens.
     """
     payload = verify_token(credentials.credentials)
     if not payload:
@@ -50,6 +52,13 @@ async def require_auth(
             status_code=403,
             detail="Password change required before continuing",
         )
+
+    if tester_access.is_tester(payload.get("role")):
+        if not tester_access.path_open(request.method, request.url.path):
+            raise HTTPException(status_code=403, detail="This is not part of the test.")
+        closed = await tester_access.closed_reason(payload.get("user_id"))
+        if closed and request.url.path not in _PASSWORD_CHANGE_EXEMPT_PATHS:
+            raise HTTPException(status_code=403, detail=closed)
 
     return payload
 

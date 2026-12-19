@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import OpenAI from "openai";
+import { refuseAiUse } from "../../utils/serverAuth";
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
 const FASTAPI = process.env.INTERNAL_API_URL ?? "http://127.0.0.1:8001";
@@ -532,6 +533,9 @@ export default async function handler(req: NextApiRequest, res: NextApiResponse)
   if (!token || typeof token !== "string" || token.trim() === "") {
     return res.status(401).json({ error: "Unauthorized" });
   }
+
+  const refused = await refuseAiUse(token);
+  if (refused) return res.status(refused.status).json({ error: refused.error });
 
   if (!messages || !Array.isArray(messages)) {
     return res.status(400).json({ error: "messages array required" });

@@ -54,6 +54,11 @@ const RISK_TONE: Record<string, keyof typeof SEMANTIC> = {
 
 const riskStyle = (risk: string) => SEMANTIC[RISK_TONE[risk]] || SEMANTIC.amber;
 
+const actionLabel = (a: Approval) =>
+  a.case_data?.kind === "PROMISE_AFTER_DNP"
+    ? "Promise to pay after the DNP date"
+    : ACTION_LABEL[a.action_type] || a.action_type;
+
 const ACTION_LABEL: Record<string, string> = {
   SEND_DNP_NOTICE: "Send DNP Notice",
   EXECUTE_DNP: "Execute DNP ⚡",
@@ -121,7 +126,7 @@ function ReviewPanel({
         >
           <div>
             <p className="font-semibold" style={{ color: "var(--ct-text-primary)" }}>
-              {ACTION_LABEL[approval.action_type] || approval.action_type}
+              {actionLabel(approval)}
             </p>
             <p className="text-xs mt-0.5" style={{ color: "var(--ct-text-muted)" }}>
               {approval.customer_name} · {approval.esiid}
@@ -405,7 +410,7 @@ export default function ApprovalsPage() {
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap mb-1">
                       <span className="text-sm font-semibold" style={{ color: "var(--ct-text-primary)" }}>
-                        {ACTION_LABEL[a.action_type] || a.action_type}
+                        {actionLabel(a)}
                       </span>
                       <span
                         className="px-2 py-0.5 rounded-[var(--r-sm)] text-xs font-medium border"

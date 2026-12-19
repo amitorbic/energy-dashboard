@@ -51,6 +51,12 @@ export default function CollectionsUploadPage() {
                   ? "Import complete"
                   : "Import complete with errors"}
               </p>
+              {result.as_of && (
+                <p className="text-xs mt-0.5" style={{ color: "var(--ct-text-muted)" }}>
+                  Week of {result.as_of} · {result.snapshot_lines ?? 0} lines kept in history
+                  {result.history_only && " · older week: current balances not changed"}
+                </p>
+              )}
             </div>
           </div>
 

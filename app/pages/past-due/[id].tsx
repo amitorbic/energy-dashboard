@@ -713,7 +713,7 @@ export default function AccountDetailPage() {
                 )}
                 {account.is_disputed && (
                   <span className="px-2 py-0.5 rounded-[var(--r-sm)] text-xs" style={SEMANTIC.amber}>
-                    Disputed
+                    Billing review (Operations)
                   </span>
                 )}
               </div>

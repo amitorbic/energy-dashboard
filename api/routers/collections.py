@@ -2,7 +2,8 @@
 # routers/collections.py
 # =============================================================================
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, status
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from typing import Optional, List
@@ -60,6 +61,7 @@ from controllers.collections import (
     get_latest_dnp_request,
     get_pending_approvals,
     review_approval,
+    is_promise_approval,
     get_timeline,
     add_note,
     get_arr_exposure,
@@ -390,15 +392,29 @@ async def review_approval_action(
     user: dict = Depends(require_auth),
 ):
     try:
-        return await review_approval(
+        approval = await review_approval(
             db=db,
             approval_id=approval_id,
             decision=payload.decision,
             reviewed_by=_actor(user),
             reviewer_notes=payload.reviewer_notes,
+            is_manager=letters.is_manager(user.get("role")),
         )
     except ValueError as e:
         raise _http(e)
+    if is_promise_approval(approval):
+        await agent.redecide(db, approval.account_id)
+        await db.refresh(approval)
+    # An approved DNP review issues the disconnection notice (local outbox only)
+    # and moves the account's playbook on to the notice wait.
+    if str(getattr(approval.status, "value", approval.status)) == "APPROVED" and \
+            str(getattr(approval.action_type, "value", approval.action_type)) == "SEND_DNP_NOTICE":
+        from controllers import collections_letters as _letters
+        from controllers import collections_agent as _agent
+        await _letters.issue_dnp_notice(db, approval.account_id, approval.id, _actor(user))
+        await _agent.redecide(db, approval.account_id)
+        await db.refresh(approval)
+    return approval
 
 
 # =============================================================================
@@ -412,10 +428,29 @@ async def arr_exposure(db: AsyncSession = Depends(get_db)):
     return [ARRExposureRow(**r) for r in rows]
 
 
+@router.get("/reports/exposure")
+async def exposure_report(db: AsyncSession = Depends(get_db)):
+    """Balance and yearly revenue at risk, by tier, broker and segment."""
+    from controllers.collections import get_exposure_report
+
+    return await get_exposure_report(db)
+
+
 @router.get("/reports/aging", response_model=List[AgingBucketRow])
 async def aging_report(db: AsyncSession = Depends(get_db)):
     rows = await get_aging_buckets(db)
     return [AgingBucketRow(**r) for r in rows]
+
+
+@router.get("/reports/aging-history")
+async def aging_history_report(
+    weeks: int = Query(0, ge=0, le=1000, description="Last N weeks; 0 = all"),
+    db: AsyncSession = Depends(get_db),
+):
+    """Aging from the weekly AR snapshots: latest week split + weekly trend."""
+    from controllers.collections import get_aging_report
+
+    return await get_aging_report(db, weeks)
 
 
 @router.get("/reports/etf-open")
@@ -423,6 +458,345 @@ async def etf_open_report(db: AsyncSession = Depends(get_db)):
     from controllers.collections import get_etf_open
 
     return await get_etf_open(db)
+
+
+# =============================================================================
+# AGENT — STEP 1: PLAYBOOK DECISIONS AND THE WORK QUEUE (sends nothing)
+# =============================================================================
+
+from pydantic import BaseModel, Field as _Field
+from controllers import collections_agent as agent
+from utils import collections_playbook as playbook
+
+
+class CompleteStepRequest(BaseModel):
+    step_key: str = _Field(..., max_length=40)
+    outcome: str = _Field("DONE", max_length=20)   # DONE | NO_ANSWER | SKIPPED
+    note: Optional[str] = _Field(None, max_length=2000)
+    contact_email: Optional[str] = _Field(None, max_length=255)
+    contact_phone: Optional[str] = _Field(None, max_length=50)
+
+
+class PromiseRequest(BaseModel):
+    promise_date: date
+    route: Optional[str] = _Field(None, max_length=10)   # PLAN | APPROVAL, when after the DNP date
+    pay_now: Optional[float] = None
+    note: Optional[str] = _Field(None, max_length=2000)
+
+
+@router.get("/agent/queue")
+async def agent_queue(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """Every open account's next step, grouped into today / upcoming / waiting."""
+    return await agent.get_queue(db)
+
+
+@router.post("/agent/run")
+async def agent_run(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """Re-decide every open account. Reads billing/payments; sends nothing."""
+    return await agent.run_playbook(db)
+
+
+@router.post("/agent/daily")
+async def agent_daily(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """Run the day: decide, draft what is due, release the Automatic letters to the local outbox."""
+    from controllers import collections_daily as daily
+    try:
+        return await daily.run_daily(db, _actor(user))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.get("/agent/runs")
+async def agent_runs(limit: int = Query(10, ge=1, le=100), db: AsyncSession = Depends(get_db),
+                     user: dict = Depends(require_auth)):
+    """The latest daily runs, newest first."""
+    from controllers import collections_daily as daily
+    return await daily.list_runs(db, limit)
+
+
+@router.get("/agent/playbook")
+async def agent_playbook(user: dict = Depends(require_auth)):
+    """The rules in plain words: steps, red flags, state compliance profiles."""
+    return playbook.describe()
+
+
+@router.post("/agent/accounts/{account_id}/complete")
+async def agent_complete(
+    account_id: int,
+    payload: CompleteStepRequest,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
+):
+    """Record that a person did (or skipped) the account's current step."""
+    try:
+        return await agent.complete_step(
+            db, account_id, payload.step_key, payload.outcome, _actor(user),
+            note=payload.note,
+            contact_email=payload.contact_email, contact_phone=payload.contact_phone,
+        )
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/accounts/{account_id}/promise")
+async def agent_promise(
+    account_id: int, payload: PromiseRequest,
+    db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
+):
+    """The customer promised to pay. Too late for the DNP date = plan or approval."""
+    try:
+        return await agent.record_promise(
+            db, account_id, payload.promise_date, _actor(user),
+            route=payload.route, pay_now=payload.pay_now, note=payload.note)
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/accounts/{account_id}/redecide")
+async def agent_redecide(
+    account_id: int, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)
+):
+    """Re-run the playbook for one account, e.g. after a DNP review request."""
+    return await agent.redecide(db, account_id)
+
+
+# =============================================================================
+# AGENT — STEP 2: LETTERS AND THE LOCAL OUTBOX (nothing is emailed)
+# =============================================================================
+
+from controllers import collections_calls as calls
+from controllers import collections_letters as letters
+from controllers import collections_replies as replies
+
+
+class DraftRequest(BaseModel):
+    template_key: Optional[str] = _Field(None, max_length=40)   # None = the current step's letter
+
+
+class DraftEditRequest(BaseModel):
+    subject: str = _Field(..., max_length=300)
+    body: str = _Field(..., max_length=60000)
+
+
+class DiscardRequest(BaseModel):
+    reason: Optional[str] = _Field(None, max_length=1000)
+
+
+class LetterModeRequest(BaseModel):
+    mode: str = _Field(..., max_length=10)   # REVIEW | AUTO
+
+
+MAX_CALL_AUDIO = 10 * 1024 * 1024     # 30 seconds of speech is well under 1 MB
+
+
+class ReplyRequest(BaseModel):
+    body: str = _Field(..., min_length=1, max_length=40000)
+
+
+class CallStart(BaseModel):
+    record_result: bool = True
+
+
+@router.get("/agent/calls")
+async def agent_calls(limit: int = Query(100, ge=1, le=500), db: AsyncSession = Depends(get_db),
+                      user: dict = Depends(require_auth)):
+    """Calls the agent made, the ones a person has to follow up first."""
+    return await calls.list_calls(db, limit)
+
+
+@router.post("/agent/accounts/{account_id}/call")
+async def agent_call_start(account_id: int, body: CallStart, db: AsyncSession = Depends(get_db),
+                           user: dict = Depends(require_auth)):
+    """Start a test call in the browser. DEMO accounts only; no phone is dialed."""
+    try:
+        return await calls.start(db, account_id, _actor(user), body.record_result)
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/calls/{call_id}/hear")
+async def agent_call_hear(call_id: int, audio: UploadFile = File(...), db: AsyncSession = Depends(get_db),
+                          user: dict = Depends(require_auth)):
+    """What the customer said so far, as text. Nothing is answered or saved yet."""
+    try:
+        sound = await audio.read(MAX_CALL_AUDIO + 1)
+        if len(sound) > MAX_CALL_AUDIO:
+            raise HTTPException(status_code=413, detail="The recording is too long.")
+        return await calls.hear(db, call_id, sound, audio.filename or "turn.webm")
+    except calls.CallProviderError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/calls/{call_id}/turn")
+async def agent_call_turn(call_id: int, words: str = Form(...), db: AsyncSession = Depends(get_db),
+                          user: dict = Depends(require_auth)):
+    """What the customer said; returns the agent's answer."""
+    try:
+        return await calls.turn(db, call_id, words)
+    except calls.CallProviderError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.get("/agent/calls/{call_id}/speech")
+async def agent_call_speech(call_id: int, filler: Optional[int] = Query(None, ge=0, le=2), practice: bool = False,
+                            db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """The agent's last words as sound (16-bit mono, 24 kHz), streamed while the voice is being made.
+    With `filler`, one of the short words said while the answer is worked out. `practice` uses OpenAI's voice
+    instead of Cartesia's."""
+    try:
+        return StreamingResponse(await calls.speech(db, call_id, filler, practice), media_type="application/octet-stream",
+                                 headers={"Cache-Control": "no-store"})
+    except calls.CallProviderError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/calls/{call_id}/end")
+async def agent_call_end(call_id: int, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """Hang up and record the result."""
+    try:
+        return await calls.end(db, call_id)
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/calls/{call_id}/handled")
+async def agent_call_handled(call_id: int, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """A person dealt with what the call handed over."""
+    try:
+        return await calls.mark_handled(db, call_id, _actor(user))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.get("/agent/replies")
+async def agent_replies(limit: int = Query(100, ge=1, le=500), db: AsyncSession = Depends(get_db),
+                        user: dict = Depends(require_auth)):
+    """Customer emails the agent read, the ones a person has to follow up first."""
+    return await replies.list_replies(db, limit)
+
+
+@router.post("/agent/accounts/{account_id}/reply")
+async def agent_reply_read(account_id: int, body: ReplyRequest, db: AsyncSession = Depends(get_db),
+                           user: dict = Depends(require_auth)):
+    """Read a pasted customer email and act on it. DEMO accounts only; the answer is drafted, never emailed."""
+    try:
+        return await replies.read(db, account_id, body.body, _actor(user))
+    except calls.CallProviderError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/replies/{reply_id}/handled")
+async def agent_reply_handled(reply_id: int, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """A person dealt with what the email handed over."""
+    try:
+        return await replies.mark_handled(db, reply_id, _actor(user))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.get("/agent/letters")
+async def agent_letters(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """Every template: wording, merge fields, where it came from, and its send mode."""
+    out = await letters.list_templates(db)
+    out["is_manager"] = letters.is_admin(user.get("role"))      # who may change the send mode
+    return out
+
+
+@router.put("/agent/letters/{template_key}/mode")
+async def agent_letter_mode(
+    template_key: str, payload: LetterModeRequest,
+    db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
+):
+    try:
+        return await letters.set_mode(db, template_key, payload.mode, _actor(user), user.get("role"))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.get("/agent/accounts/{account_id}/preview")
+async def agent_preview(
+    account_id: int, template_key: Optional[str] = Query(None, max_length=40),
+    db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
+):
+    """Render a letter or call script for the account without saving it."""
+    try:
+        return await letters.preview(db, account_id, template_key)
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/accounts/{account_id}/draft")
+async def agent_draft(
+    account_id: int, payload: DraftRequest,
+    db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
+):
+    """Draft the current step's letter (or a chosen one) into the local outbox."""
+    try:
+        return await letters.draft(db, account_id, _actor(user), payload.template_key)
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.get("/agent/outbox")
+async def agent_outbox(
+    status: Optional[str] = Query(None, max_length=20),
+    account_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
+):
+    out = await letters.list_outbox(db, status=status, account_id=account_id)
+    out["is_manager"] = letters.is_manager(user.get("role"))
+    return out
+
+
+@router.get("/agent/outbox/{outbox_id}")
+async def agent_outbox_item(
+    outbox_id: int, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
+):
+    try:
+        return await letters.get_item(db, outbox_id)
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.patch("/agent/outbox/{outbox_id}")
+async def agent_outbox_edit(
+    outbox_id: int, payload: DraftEditRequest,
+    db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
+):
+    try:
+        return await letters.update_draft(db, outbox_id, payload.subject, payload.body)
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/outbox/{outbox_id}/release")
+async def agent_outbox_release(
+    outbox_id: int, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
+):
+    """Release a reviewed draft to the local outbox (not emailed) and record it."""
+    try:
+        return await letters.release(db, outbox_id, _actor(user), user.get("role"))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/outbox/{outbox_id}/discard")
+async def agent_outbox_discard(
+    outbox_id: int, payload: DiscardRequest,
+    db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth),
+):
+    try:
+        return await letters.discard(db, outbox_id, _actor(user), payload.reason)
+    except ValueError as e:
+        raise _http(e)
 
 
 # =============================================================================

@@ -9,7 +9,7 @@ load_dotenv()
 SECRET_KEY = os.getenv("SECRET_KEY", "ameripower-secret-change-in-production")
 ALGORITHM  = "HS256"
 
-ROLE_EXPIRY = {"1": 8, "2": 24, "3": 24, "admin": 8, "manager": 24, "user": 24}
+ROLE_EXPIRY = {"1": 8, "2": 24, "3": 24, "9": 12, "admin": 8, "manager": 24, "user": 24}
 
 def create_token(
     user_id: int,

@@ -28,6 +28,7 @@ from schemas.payment import (
     PaymentPlanCalculateResponse,
     DailyPaymentSummary,
 )
+from controllers.collections import resolve_account
 from controllers.payment import (
     post_payment,
     mark_bounced,
@@ -180,10 +181,7 @@ async def get_account_balance(
     esiid: str,
     db: AsyncSession = Depends(get_db),
 ):
-    result = await db.execute(
-        select(CollectionsAccount).where(CollectionsAccount.esiid == esiid)
-    )
-    account = result.scalar_one_or_none()
+    account = await resolve_account(db, esiid)
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
@@ -292,10 +290,7 @@ async def upload_payment_sheet(
     warnings = 0
 
     for row in valid_rows:
-        acct_result = await db.execute(
-            select(CollectionsAccount).where(CollectionsAccount.esiid == row["esiid"])
-        )
-        account = acct_result.scalar_one_or_none()
+        account = await resolve_account(db, row["esiid"], row.get("account_number"))
 
         current_balance = float(account.total_due) if account else None
         balance_after = (

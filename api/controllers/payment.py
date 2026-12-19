@@ -59,13 +59,12 @@ async def post_payment(
     """
 
     # ── 1. Find account ────────────────────────────────────────────────────
-    result = await db.execute(
-        select(CollectionsAccount).where(
-            (CollectionsAccount.esiid == esiid)
-            | (CollectionsAccount.account_number == esiid)
-        )
-    )
-    account = result.scalar_one_or_none()
+    # One premise can carry several customers' debts: resolve_account picks
+    # by account number when given (was: ESIID only, which raised once a
+    # second customer appeared at the premise).
+    from controllers.collections import resolve_account
+
+    account = await resolve_account(db, esiid, account_number)
 
     # Snapshot balances (use 0 if account not in collections)
     usage_before = float(account.usage_balance or 0) if account else 0.0
