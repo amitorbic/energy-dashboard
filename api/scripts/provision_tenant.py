@@ -321,7 +321,7 @@ async def step_verify_source_migrations() -> None:
             f"Source DB `{_SOURCE_DB}` has lost {len(missing_keys)} table key(s). A tenant cloned "
             f"from it would store a second copy of its data on every re-upload.\n  "
             + "\n  ".join(shown)
-            + f"\n  Run migrations 067, 069 and 070 against `{_SOURCE_DB}`, then retry."
+            + f"\n  Run migrations 067, 069, 072 and 070 (in that order) against `{_SOURCE_DB}`, then retry."
         )
 
 
