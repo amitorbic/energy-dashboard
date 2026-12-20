@@ -329,7 +329,6 @@ class CollectionsPaymentPlan(Base):
     installment_amount = Column(Float, nullable=False)
     frequency = Column(String(20), nullable=False, default="MONTHLY")
     first_payment_due = Column(Date, nullable=True)
-    next_due_date = Column(Date, nullable=True)
     calculated_by = Column(String(100), nullable=False, default="llm_agent")
     calculated_at = Column(DateTime, server_default=func.now())
     llm_reasoning = Column(Text, nullable=True)

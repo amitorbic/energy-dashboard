@@ -282,6 +282,8 @@ async def _sync_forecast_tables_bulk(db: AsyncSession, parsed_rows: list[dict]) 
       Future (with a start date) -> future_forecast_dates upsert, delete from customer_forecast_dates.
       any other type             -> customer_forecast_dates upsert (expiry rule), delete from future_forecast_dates.
     Each ESI appears once per upload (duplicates are rejected), so batching cannot change the result.
+    The old row is deleted from both tables first, so a customer can never be in the forecast
+    twice, even on a database that has lost its unique key on esid.
     """
     future: list[dict] = []
     customer: list[dict] = []
@@ -301,6 +303,11 @@ async def _sync_forecast_tables_bulk(db: AsyncSession, parsed_rows: list[dict]) 
                              "fend": _forecast_end_date(p["contract_end_date"])})
 
     fcols = ["esid", "start", "end", "lp", "kwh", "lz", "wz"]
+    for chunk in _chunks(future + customer):
+        ph = ",".join(f":d{i}" for i in range(len(chunk)))
+        esids = {f"d{i}": r["esid"] for i, r in enumerate(chunk)}
+        await db.execute(text(f"DELETE FROM customer_forecast_dates WHERE esid IN ({ph})"), esids)
+        await db.execute(text(f"DELETE FROM future_forecast_dates WHERE esid IN ({ph})"), esids)
     for chunk in _chunks(future):
         await db.execute(text(
             "INSERT INTO future_forecast_dates (esid, forecast_start_date, forecast_end_date, "
@@ -311,9 +318,6 @@ async def _sync_forecast_tables_bulk(db: AsyncSession, parsed_rows: list[dict]) 
               "annual_kwh = VALUES(annual_kwh), load_zone = VALUES(load_zone), "
               "weather_zone = VALUES(weather_zone), source = 'portfolio_upload'"),
             _flat("f", chunk, fcols))
-        ph = ",".join(f":d{i}" for i in range(len(chunk)))
-        await db.execute(text(f"DELETE FROM customer_forecast_dates WHERE esid IN ({ph})"),
-                         {f"d{i}": r["esid"] for i, r in enumerate(chunk)})
 
     ccols = ["esid", "cend", "fend", "lp", "kwh", "lz", "wz"]
     for chunk in _chunks(customer):
@@ -326,9 +330,6 @@ async def _sync_forecast_tables_bulk(db: AsyncSession, parsed_rows: list[dict]) 
               "annual_kwh = VALUES(annual_kwh), load_zone = VALUES(load_zone), "
               "weather_zone = VALUES(weather_zone), updated_at = CURRENT_TIMESTAMP"),
             _flat("c", chunk, ccols))
-        ph = ",".join(f":d{i}" for i in range(len(chunk)))
-        await db.execute(text(f"DELETE FROM future_forecast_dates WHERE esid IN ({ph})"),
-                         {f"d{i}": r["esid"] for i, r in enumerate(chunk)})
 
 
 async def _acquire_upload_lock(db: AsyncSession):

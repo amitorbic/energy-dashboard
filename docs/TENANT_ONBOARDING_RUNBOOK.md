@@ -24,6 +24,13 @@ python scripts/provision_tenant.py --company "..." --subdomain "..." --modules "
 # ERROR: Source DB `u972964962_orbic` looks incomplete relative to api/migrations/ ...
 ```
 
+The same step also refuses a source DB whose tables have lost their primary or
+unique keys (a database restored from an incomplete dump: same tables and
+columns, no keys). A tenant copied from one would store a second copy of its
+customers on every re-upload and show double the load. Fix it by running 067,
+069 and 070 against the source DB. The live DB `energyapp` was in this state on
+2026-12-20, and also lacked what 053 and 071 add.
+
 Cross-check the reported missing migration(s) against `docs/DB_MIGRATIONS.md`'s
 "Pending" table, run them against the source DB by hand (see that doc's "How
 to apply a migration" section), then retry.

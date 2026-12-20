@@ -12,6 +12,7 @@ __pycache__/
 # Database dumps
 *.sql
 !api/migrations/*.sql
+!api/scripts/check_missing_keys.sql
 
 # OS
 .DS_Store

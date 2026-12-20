@@ -87,7 +87,7 @@ async def populate(conn):
 
     upserted = 0
     skipped = 0
-    batch = []
+    by_esid = {}  # one row per customer: the last contract wins
 
     for row in contracts:
         esid = (row[0] or "").strip()
@@ -112,42 +112,27 @@ async def populate(conn):
         except Exception:
             annual_kwh = None
 
-        batch.append(
-            (
-                esid,
-                str(contract_end_date) if contract_end_date else None,
-                str(forecast_end_date),
-                load_profile or None,
-                annual_kwh,
-                load_zone,
-                weather_zone,
-            )
+        by_esid[esid.upper()] = (
+            esid,
+            str(contract_end_date) if contract_end_date else None,
+            str(forecast_end_date),
+            load_profile or None,
+            annual_kwh,
+            load_zone,
+            weather_zone,
         )
 
-        if len(batch) >= 500:
-            async with conn.cursor() as cur:
-                await cur.executemany(
-                    """
-                    INSERT INTO customer_forecast_dates
-                        (esid, contract_end_date, forecast_end_date,
-                         load_profile, annual_kwh, load_zone, weather_zone)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s)
-                    ON DUPLICATE KEY UPDATE
-                        contract_end_date = VALUES(contract_end_date),
-                        forecast_end_date = VALUES(forecast_end_date),
-                        load_profile      = VALUES(load_profile),
-                        annual_kwh        = VALUES(annual_kwh),
-                        load_zone         = VALUES(load_zone),
-                        weather_zone      = VALUES(weather_zone),
-                        updated_at        = CURRENT_TIMESTAMP
-                """,
-                    batch,
-                )
-                upserted += cur.rowcount
-            batch = []
-
-    if batch:
+    rows = list(by_esid.values())
+    for start in range(0, len(rows), 500):
+        batch = rows[start : start + 500]
         async with conn.cursor() as cur:
+            # Remove the old row first, so a customer can never be counted twice,
+            # even on a database that has lost its unique key on esid.
+            marks = ", ".join(["%s"] * len(batch))
+            await cur.execute(
+                f"DELETE FROM customer_forecast_dates WHERE esid IN ({marks})",
+                [r[0] for r in batch],
+            )
             await cur.executemany(
                 """
                 INSERT INTO customer_forecast_dates
@@ -165,7 +150,7 @@ async def populate(conn):
             """,
                 batch,
             )
-            upserted += cur.rowcount
+        upserted += len(batch)
 
     await conn.commit()
     log.info("Done — upserted=%d  skipped=%d", upserted, skipped)

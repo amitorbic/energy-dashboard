@@ -204,9 +204,24 @@ INSERT_SQL = """
 
 
 async def insert_batch(conn, rows):
+    """
+    Adds the hours that are not stored yet and returns how many. The unique key
+    cannot do this alone: dst_flag is NULL for a normal hour, and a unique key
+    treats two NULLs as different, so loading a file twice would double its hours.
+    """
+    days = [r[0] for r in rows]
     async with conn.cursor() as cur:
-        await cur.executemany(INSERT_SQL, rows)
+        await cur.execute(
+            "SELECT oper_date, hour_ending, dst_flag FROM ercot_load_history "
+            "WHERE oper_date BETWEEN %s AND %s",
+            (min(days), max(days)),
+        )
+        have = {(str(d), int(h), f) for d, h, f in await cur.fetchall()}
+        rows = [r for r in rows if (str(r[0])[:10], int(r[1]), r[2]) not in have]
+        if rows:
+            await cur.executemany(INSERT_SQL, rows)
     await conn.commit()
+    return len(rows)
 
 
 # ── Main ───────────────────────────────────────────────────────────────────────
@@ -246,9 +261,8 @@ async def main():
                 continue
 
             for b in range(0, len(rows), BATCH_SIZE):
-                await insert_batch(conn, rows[b : b + BATCH_SIZE])
+                total_rows += await insert_batch(conn, rows[b : b + BATCH_SIZE])
 
-            total_rows += len(rows)
             processed += 1
             print(f"  [{i}/{total}] {filepath.name} → {len(rows):,} rows")
 
@@ -261,7 +275,7 @@ async def main():
     print("\n── Done ─────────────────────────────────────────")
     print(f"  Files processed : {processed}")
     print(f"  Errors          : {errors}")
-    print(f"  Total rows      : {total_rows:,}")
+    print(f"  Hours added     : {total_rows:,}")
 
 
 if __name__ == "__main__":

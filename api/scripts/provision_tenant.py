@@ -184,6 +184,73 @@ def _parse_expected_schema(
     return expected_tables, expected_columns, expected_views
 
 
+# These have no primary key in the development database either.
+_TABLES_WITHOUT_PRIMARY_KEY = {
+    "comm_bank_new", "prior_commission", "prior_consumption",
+    "prior_gas_strip", "prior_tdsp", "prior_txu",
+}
+
+
+def _parse_expected_keys(migrations_dir: str) -> set[tuple[str, str, str]]:
+    """(table, kind, columns) for every PK / UQ / AUTO line in migration 070's key list."""
+    path = os.path.join(migrations_dir, "070_restore_remaining_keys.sql")
+    with open(path, "r", encoding="utf-8") as fh:
+        found = re.findall(
+            r"^\('(\w+)', '(PK|UQ|AUTO)', '\w+', '([^']+)'", fh.read(), re.MULTILINE
+        )
+    if not found:
+        raise RuntimeError(f"No key list found in {path}")
+    return {(t, kind, re.sub(r"[`\s]", "", cols).lower()) for t, kind, cols in found}
+
+
+async def find_missing_keys(cur) -> list[str]:
+    """
+    Keys the connected database should have but does not, as readable lines.
+
+    A database restored from an incomplete dump looks normal (same tables, same
+    columns) but has no primary or unique keys. Uploads rely on those keys to
+    replace a row instead of adding a second one, so a tenant cloned from it
+    would count its customers twice after its second upload.
+    """
+    await cur.execute(
+        "SELECT table_name FROM information_schema.tables "
+        "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'"
+    )
+    tables = {r[0] for r in await cur.fetchall()}
+    await cur.execute(
+        "SELECT table_name, index_name, column_name FROM information_schema.statistics "
+        "WHERE table_schema = DATABASE() AND non_unique = 0 "
+        "ORDER BY table_name, index_name, seq_in_index"
+    )
+    columns: dict[tuple[str, str], list[str]] = {}
+    for table, index, column in await cur.fetchall():
+        columns.setdefault((table, index), []).append(column.lower())
+    have = {
+        (table, "PK" if index == "PRIMARY" else "UQ", ",".join(cols))
+        for (table, index), cols in columns.items()
+    }
+    await cur.execute(
+        "SELECT table_name, column_name FROM information_schema.columns "
+        "WHERE table_schema = DATABASE() AND extra LIKE '%auto_increment%'"
+    )
+    have |= {(table, "AUTO", column.lower()) for table, column in await cur.fetchall()}
+
+    labels = {"PK": "primary key", "UQ": "unique key", "AUTO": "automatic numbering"}
+    missing = {
+        f"{table}: {labels[kind]} ({cols})"
+        for table, kind, cols in _parse_expected_keys(_MIGRATIONS_DIR)
+        if table in tables and (table, kind, cols) not in have
+    }
+    # Tables outside that list (067's, and any added later).
+    listed = {line.split(":")[0] for line in missing}
+    with_pk = {table for table, kind, _ in have if kind == "PK"}
+    missing |= {
+        f"{table}: primary key"
+        for table in tables - with_pk - _TABLES_WITHOUT_PRIMARY_KEY - listed
+    }
+    return sorted(missing)
+
+
 async def step_verify_source_migrations() -> None:
     """
     Pre-flight guard: confirm _SOURCE_DB actually has every migration's
@@ -224,6 +291,7 @@ async def step_verify_source_migrations() -> None:
                 if col not in actual_cols:
                     missing_columns.append((table, col))
 
+        missing_keys = await find_missing_keys(cur)
         await cur.close()
     finally:
         conn.close()
@@ -244,6 +312,17 @@ async def step_verify_source_migrations() -> None:
             f"migration(s) against `{_SOURCE_DB}`, then retry."
         )
         raise RuntimeError("\n".join(lines))
+
+    if missing_keys:
+        shown = missing_keys[:15]
+        if len(missing_keys) > len(shown):
+            shown.append(f"... and {len(missing_keys) - len(shown)} more")
+        raise RuntimeError(
+            f"Source DB `{_SOURCE_DB}` has lost {len(missing_keys)} table key(s). A tenant cloned "
+            f"from it would store a second copy of its data on every re-upload.\n  "
+            + "\n  ".join(shown)
+            + f"\n  Run migrations 067, 069 and 070 against `{_SOURCE_DB}`, then retry."
+        )
 
 
 # ── Steps ──────────────────────────────────────────────────────────────────────
