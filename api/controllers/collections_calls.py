@@ -65,8 +65,8 @@ def voice_name() -> str:
     return "CARTESIA" if cartesia.is_configured() else "OPENAI"
 
 
-def _saved_sound(words: str, lang: str, use_cartesia: bool) -> Path:
-    who = f"{cartesia.voice_id(lang)}|{cartesia.model()}" if use_cartesia else "openai"
+def _saved_sound(words: str, lang: str, use_cartesia: bool, agent: str = cartesia.DEFAULT_AGENT) -> Path:
+    who = f"{cartesia.voice_id(lang, agent)}|{cartesia.model()}" if use_cartesia else "openai"
     return _SOUNDS / (hashlib.sha256(f"{who}|{lang}|{words}".encode()).hexdigest() + ".pcm")
 
 
@@ -92,16 +92,17 @@ async def speech(db: AsyncSession, call_id: int, filler: Optional[int] = None,
     row = (await db.execute(text("SELECT messages, state FROM collections_calls WHERE id = :i"), {"i": call_id})).first()
     if row is None:
         raise CollectionsNotFound(f"Call {call_id} not found")
-    lang = json.loads(row.state).get("lang", "en")
+    st = json.loads(row.state)
+    lang, who = st.get("lang", "en"), _agent(st)
     words = cc.FILLERS[lang][filler] if filler is not None else next(
         m["content"] for m in reversed(json.loads(row.messages)) if m["role"] == "assistant")
     use_cartesia = cartesia.is_configured() and not practice_voice
-    saved = _saved_sound(words, lang, use_cartesia)
+    saved = _saved_sound(words, lang, use_cartesia, who)
     if saved.is_file():
         async def again():
             yield saved.read_bytes()
         return again()
-    sound = cartesia.stream(words, lang) if use_cartesia else tts.stream(words)
+    sound = cartesia.stream(words, lang, who) if use_cartesia else tts.stream(words)
     try:
         first = await anext(sound)      # an error must show before the answer starts
     except Exception as e:
@@ -135,7 +136,19 @@ def _model() -> str:
 # =============================================================================
 
 
-async def _facts(db: AsyncSession, account_id: int, today: date) -> tuple[cc.CallFacts, str]:
+def _agent(state: dict) -> str:
+    who = state.get("agent") or cartesia.DEFAULT_AGENT
+    return who if who in cartesia.AGENTS else cartesia.DEFAULT_AGENT
+
+
+def _agent_name(agent: str) -> str:
+    if agent != cartesia.DEFAULT_AGENT:
+        return cartesia.AGENTS[agent]["name"]
+    return os.getenv("COLLECTIONS_AGENT_NAME", "").strip() or cc.CallFacts.agent_name
+
+
+async def _facts(db: AsyncSession, account_id: int, today: date,
+                 agent: str = cartesia.DEFAULT_AGENT) -> tuple[cc.CallFacts, str]:
     """What the agent may know, and the account's current step."""
     a = (await db.execute(text("""
         SELECT a.account_number, a.customer_name, a.premise_address, a.language, n.step_key
@@ -160,7 +173,7 @@ async def _facts(db: AsyncSession, account_id: int, today: date) -> tuple[cc.Cal
         bounced=bool(f.last_bounce_on and (today - f.last_bounce_on).days <= 60), autopay=f.autopay,
         service_address=a["premise_address"] or "", pay_website=co["company_website"].removeprefix("www."),     # read aloud
         pay_phone=co["company_toll_free"] or co["company_phone"], pay_address=co["company_pay_address"],
-        agent_name=os.getenv("COLLECTIONS_AGENT_NAME", "").strip() or cc.CallFacts.agent_name,
+        agent_name=_agent_name(agent),
         language=a["language"] or "en",
         rules=await rulebook.guidance(db, calls=True),
     ), (a["step_key"] or "")
@@ -172,8 +185,11 @@ async def _facts(db: AsyncSession, account_id: int, today: date) -> tuple[cc.Cal
 
 
 async def start(db: AsyncSession, account_id: int, started_by: str, record_result: bool = True,
-                today: Optional[date] = None) -> dict:
+                today: Optional[date] = None, agent: str = cartesia.DEFAULT_AGENT) -> dict:
+    """agent: who speaks, one of cartesia.AGENTS; the agent says that name."""
     today = today or date.today()
+    if agent not in cartesia.AGENTS:
+        raise ValueError(f"Pick one of: {', '.join(cartesia.AGENTS)}")
     # a call whose window was closed: keep what was agreed, forget one nobody answered
     for old_id in (await db.execute(text(
         "SELECT id FROM collections_calls WHERE account_id = :a AND status = 'ACTIVE'"
@@ -187,7 +203,7 @@ async def start(db: AsyncSession, account_id: int, started_by: str, record_resul
             await _close(db, old["id"], "NOT_REACHED", "The call was dropped before anyone was reached.", None)
             await db.commit()
 
-    facts, step_key = await _facts(db, account_id, today)
+    facts, step_key = await _facts(db, account_id, today, agent)
     step = pb.step_by_key(step_key)
     # a practice call records nothing, so it does not matter which step the demo account is on
     if record_result and (step is None or step.channel != pb.CALL):
@@ -209,7 +225,7 @@ async def start(db: AsyncSession, account_id: int, started_by: str, record_resul
                                        state, messages, started_at)
         VALUES (:a, :s, 1, :r, :by, 'ACTIVE', :st, :m, UTC_TIMESTAMP())
     """), {"a": account_id, "s": step_key, "r": int(record_result), "by": started_by[:100],
-           "st": json.dumps(cc.new_state(facts.language)), "m": json.dumps([{"role": "assistant", "content": hello}])})
+           "st": json.dumps({**cc.new_state(facts.language), "agent": agent}), "m": json.dumps([{"role": "assistant", "content": hello}])})
     call_id = res.lastrowid
     await db.commit()
     task = asyncio.create_task(_warm_up())
@@ -265,7 +281,7 @@ async def turn(db: AsyncSession, call_id: int, words: str, today: Optional[date]
     call = await _get(db, call_id)
     if call["status"] != "ACTIVE":
         raise CollectionsConflict("This call has ended.")
-    facts, _ = await _facts(db, call["account_id"], today)
+    facts, _ = await _facts(db, call["account_id"], today, _agent(call["state"]))
     call["messages"].append({"role": "user", "content": words})
     try:
         reply = await _think(facts, call["state"], call["messages"])
@@ -378,7 +394,7 @@ async def _close(db: AsyncSession, call_id: int, outcome: str, summary: str, han
 async def _finish(db: AsyncSession, call: dict, today: date) -> dict:
     """Close the call and record it on the account, the way a person would."""
     state, account_id = call["state"], call["account_id"]
-    facts, step_now = await _facts(db, account_id, today)
+    facts, step_now = await _facts(db, account_id, today, _agent(state))
     outcome, handoff, note = cc.outcome(state), cc.handoff_kind(state), cc.summary(state, facts)
     await _close(db, call["id"], outcome, note, handoff)
     if not call["record_result"]:

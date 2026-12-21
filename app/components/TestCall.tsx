@@ -27,7 +27,7 @@ interface Answer {
   in_contact_hours?: boolean;
   result?: Result | null;
 }
-type Voice = "practice" | "cartesia" | "off";
+type Voice = "practice" | "cartesia" | "cartesia-us" | "off";
 type Phase = "ready" | "thinking" | "speaking" | "listening" | "waiting" | "ended";
 
 export const OUTCOME: Record<string, string> = {
@@ -429,7 +429,7 @@ export default function TestCall({ accountId, practiceOnly = false, onEnded }: {
     setLines([]);
     setResult(null);
     try {
-      const r = await api.post<Answer>(`/collections/agent/accounts/${accountId}/call`, { record_result: record });
+      const r = await api.post<Answer>(`/collections/agent/accounts/${accountId}/call`, { record_result: record, agent: voice === "cartesia-us" ? "iris" : "siya" });
       if (!alive.current) return void api.post(`/collections/agent/calls/${r.data.id}/end`).catch(() => {});
       call.current = r.data.id;
       fillers.current = [];
@@ -489,9 +489,9 @@ export default function TestCall({ accountId, practiceOnly = false, onEnded }: {
     <div className="rounded-[var(--r-lg)] border px-4 py-3 text-xs space-y-3" style={{ borderColor: "var(--ct-border-default)", color: "var(--ct-text-primary)" }}>
       <p style={{ color: "var(--ct-text-muted)" }}>
         <b style={{ color: "var(--ct-text-primary)" }}>Test call.</b> You play the customer; no phone is dialed. What you
-        say goes to OpenAI{voice === "cartesia" ? " and the reply to Cartesia" : ""}, so use made-up details only. She
+        say goes to OpenAI{voice.startsWith("cartesia") ? " and the reply to Cartesia" : ""}, so use made-up details only. She
         speaks English and Spanish.
-        {voice === "cartesia" && noKey && " No Cartesia key is set on the server, so the practice voice speaks."}
+        {voice.startsWith("cartesia") && noKey && " No Cartesia key is set on the server, so the practice voice speaks."}
       </p>
 
       {offHours && inCall && (
@@ -565,7 +565,8 @@ export default function TestCall({ accountId, practiceOnly = false, onEnded }: {
               style={{ borderColor: "var(--ct-border-default)", background: "var(--ct-surface)" }}
             >
               <option value="practice">Practice (no Cartesia credits)</option>
-              <option value="cartesia">Siya (uses Cartesia credits)</option>
+              <option value="cartesia">Siya, Indian English (uses Cartesia credits)</option>
+              <option value="cartesia-us">Iris, American (uses Cartesia credits)</option>
               <option value="off">Off, text only</option>
             </select>
           </label>
