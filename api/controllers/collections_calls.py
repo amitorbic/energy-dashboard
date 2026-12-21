@@ -148,7 +148,7 @@ def _agent_name(agent: str) -> str:
 
 
 async def _facts(db: AsyncSession, account_id: int, today: date,
-                 agent: str = cartesia.DEFAULT_AGENT) -> tuple[cc.CallFacts, str]:
+                 speaker: str = cartesia.DEFAULT_AGENT) -> tuple[cc.CallFacts, str]:
     """What the agent may know, and the account's current step."""
     a = (await db.execute(text("""
         SELECT a.account_number, a.customer_name, a.premise_address, a.language, n.step_key
@@ -173,7 +173,7 @@ async def _facts(db: AsyncSession, account_id: int, today: date,
         bounced=bool(f.last_bounce_on and (today - f.last_bounce_on).days <= 60), autopay=f.autopay,
         service_address=a["premise_address"] or "", pay_website=co["company_website"].removeprefix("www."),     # read aloud
         pay_phone=co["company_toll_free"] or co["company_phone"], pay_address=co["company_pay_address"],
-        agent_name=_agent_name(agent),
+        agent_name=_agent_name(speaker),
         language=a["language"] or "en",
         rules=await rulebook.guidance(db, calls=True),
     ), (a["step_key"] or "")
@@ -185,10 +185,10 @@ async def _facts(db: AsyncSession, account_id: int, today: date,
 
 
 async def start(db: AsyncSession, account_id: int, started_by: str, record_result: bool = True,
-                today: Optional[date] = None, agent: str = cartesia.DEFAULT_AGENT) -> dict:
-    """agent: who speaks, one of cartesia.AGENTS; the agent says that name."""
+                today: Optional[date] = None, speaker: str = cartesia.DEFAULT_AGENT) -> dict:
+    """speaker: who speaks, one of cartesia.AGENTS; the agent says that name."""
     today = today or date.today()
-    if agent not in cartesia.AGENTS:
+    if speaker not in cartesia.AGENTS:
         raise ValueError(f"Pick one of: {', '.join(cartesia.AGENTS)}")
     # a call whose window was closed: keep what was agreed, forget one nobody answered
     for old_id in (await db.execute(text(
@@ -203,7 +203,7 @@ async def start(db: AsyncSession, account_id: int, started_by: str, record_resul
             await _close(db, old["id"], "NOT_REACHED", "The call was dropped before anyone was reached.", None)
             await db.commit()
 
-    facts, step_key = await _facts(db, account_id, today, agent)
+    facts, step_key = await _facts(db, account_id, today, speaker)
     step = pb.step_by_key(step_key)
     # a practice call records nothing, so it does not matter which step the demo account is on
     if record_result and (step is None or step.channel != pb.CALL):
@@ -225,7 +225,7 @@ async def start(db: AsyncSession, account_id: int, started_by: str, record_resul
                                        state, messages, started_at)
         VALUES (:a, :s, 1, :r, :by, 'ACTIVE', :st, :m, UTC_TIMESTAMP())
     """), {"a": account_id, "s": step_key, "r": int(record_result), "by": started_by[:100],
-           "st": json.dumps({**cc.new_state(facts.language), "agent": agent}), "m": json.dumps([{"role": "assistant", "content": hello}])})
+           "st": json.dumps({**cc.new_state(facts.language), "agent": speaker}), "m": json.dumps([{"role": "assistant", "content": hello}])})
     call_id = res.lastrowid
     await db.commit()
     task = asyncio.create_task(_warm_up())

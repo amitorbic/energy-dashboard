@@ -613,7 +613,7 @@ async def agent_call_start(account_id: int, body: CallStart, db: AsyncSession = 
                            user: dict = Depends(require_auth)):
     """Start a test call in the browser. DEMO accounts only; no phone is dialed."""
     try:
-        return await calls.start(db, account_id, _actor(user), body.record_result, agent=body.agent)
+        return await calls.start(db, account_id, _actor(user), body.record_result, speaker=body.agent)
     except ValueError as e:
         raise _http(e)
 

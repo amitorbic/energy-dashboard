@@ -33,3 +33,12 @@ def test_saved_voices_are_kept_apart():
     a = calls._saved_sound("Hello", "en", True, "siya")
     b = calls._saved_sound("Hello", "en", True, "iris")
     assert a != b
+
+
+def test_starting_a_call_reaches_the_account_with_either_voice():
+    """start() takes the voice as `speaker`: a parameter called `agent` once hid the agent module and broke every call."""
+    import inspect
+    params = inspect.signature(calls.start).parameters
+    assert "speaker" in params and "agent" not in params
+    assert "agent" not in inspect.signature(calls._facts).parameters
+    assert hasattr(calls.agent, "_gather")
