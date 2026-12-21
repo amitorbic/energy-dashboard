@@ -147,6 +147,31 @@ Create a tester for yourself, then:
 - [ ] One pasted reply is read and a letter appears in the Outbox.
 - [ ] Your own admin login still opens everything, including the chat assistant.
 
+## Updating a server that already has the tester version
+
+For the 2026-12-21 update (practice page, Rulebook, 2020 inactive timeline, letter wording).
+
+```bash
+ssh <your-vps-alias>
+cd /var/www/energyapp
+git rev-parse HEAD        # write this down: it is the version to go back to
+mysqldump --single-transaction -u <db_user> -p energyapp > ~/energyapp-before-rulebook.sql
+ls -lh ~/energyapp-before-rulebook.sql   # must not be empty
+git fetch origin && git merge --ff-only origin/master
+mysql -u <db_user> -p energyapp < api/migrations/073_replies_stop_emails.sql
+mysql -u <db_user> -p energyapp < api/migrations/074_ar_snapshot_adjustments.sql
+mysql -u <db_user> -p energyapp < api/migrations/075_collections_rulebook.sql
+cd app && npm ci && npm run build && cd ..
+pm2 restart energyapp-api energyapp-frontend
+pm2 logs energyapp-api --lines 30 --nostream
+cd api && python3 -m scripts.load_collections_demo --server
+```
+
+If a migration shows an error, stop there. The last line of the demo load should end
+`0 on an unexpected step.` The Rulebook starts empty on the server: the rules taught on a
+PC stay in that PC's database. Without a local model on the server, the Rulebook and email
+replies use OpenAI.
+
 ## Every week while testing
 
 Reload the demo. Days late count from the day it was loaded, and the agent

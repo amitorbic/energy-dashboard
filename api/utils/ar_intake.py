@@ -660,6 +660,8 @@ def snapshot_line(row: dict) -> dict | None:
         "days_overdue": int(dpd) if dpd is not None else None,
         "last_payment_date": _to_date(row.get("last_payment_date")),
         "last_payment_amount": _num(row.get("last_payment_amount")),
+        "debit_adj": _num(row.get("debit_adj")),
+        "credit_adj": _num(row.get("credit_adj")),
         "broker_name": _text(row.get("broker_name"), 255),
         "category": _text(row.get("category"), 60),
     }

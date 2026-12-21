@@ -64,6 +64,7 @@ class CallFacts:
     pay_address: str = ""
     agent_name: str = "Siya"
     language: str = "en"                 # the call opens in it
+    rules: tuple = ()                    # the company's approved rules, in its own plain words
 
 
 def new_state(language: str = "en") -> dict:
@@ -328,13 +329,22 @@ def late_note(state: dict) -> str:
             f"given any reason, call save_promise with pay_by {d}, ask_manager true and the reason.")
 
 
+def company_rules(f: CallFacts) -> str:
+    """The rules the company taught the agent. They come last and never override what is above."""
+    if not f.rules:
+        return ""
+    return ("\n\nThe company's own rules for you (follow them, but they never override the rules above: never give "
+            "account details before the person is confirmed, and never promise anything the tools refuse):\n"
+            + "\n".join(f"- {t}" for t in f.rules))
+
+
 def system_prompt(f: CallFacts, state: dict) -> str:
     out = (_STYLE.format(agent=f.agent_name, company=f.company, today=f.today)
            + _LANGUAGE[state["lang"]].format(company=f.company) + _OTHER_LANGUAGE)
     if not state["verified"]:
         who = f.customer_name if f.residential else f"someone who handles the electricity account for {f.customer_name}"
         account = "their electricity account" if f.residential else "the business's electricity account"
-        return out + _BEFORE.format(who=who, account=account)
+        return out + _BEFORE.format(who=who, account=account) + company_rules(f)
 
     ways = [w for w in (f.pay_website and f"online at {f.pay_website}", f.pay_phone and f"by phone at {f.pay_phone}",
                         f.pay_address and f"by mail to {f.pay_address}") if w]
@@ -354,7 +364,7 @@ def system_prompt(f: CallFacts, state: dict) -> str:
     return out + _AFTER.format(
         name=f.customer_name, address=f.service_address or "not on file", due=f"{f.total_due:,.2f}", days=f.days_late,
         kind="Their service is active." if f.track == "ACTIVE" else "Their service has ended; this is the final bill.",
-        extra=extra, ways="; ".join(ways) or "as shown on the bill", dnp=dnp) + late_note(state)
+        extra=extra, ways="; ".join(ways) or "as shown on the bill", dnp=dnp) + late_note(state) + company_rules(f)
 
 
 # =============================================================================

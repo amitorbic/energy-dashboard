@@ -35,6 +35,8 @@ export default function PastDueLayout({ children, title }: Props) {
     { label: "Replies", href: "/past-due/replies" },
     { label: "Outbox", href: "/past-due/outbox" },
     { label: "Letters", href: "/past-due/letters" },
+    { label: "Rulebook", href: "/past-due/rules" },
+    { label: "Practice", href: "/past-due/bench" },
     { label: "Dashboard", href: "/past-due", active: isActive("/past-due") },
     { label: "Active Accounts", href: "/past-due?track=ACTIVE", active: isActive("/past-due?track=ACTIVE") },
     { label: "Inactive / Collections", href: "/past-due?track=INACTIVE", active: isActive("/past-due?track=INACTIVE") },

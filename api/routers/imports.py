@@ -90,6 +90,8 @@ _AR_SNAPSHOT_FIELDS = [
     "aging_121_150",
     "aging_151_180",
     "aging_180_plus",
+    "debit_adj",
+    "credit_adj",
     "category",
 ]
 
@@ -633,6 +635,8 @@ def _apply_mapping(raw_rows: list, mapping: dict, file_type: str) -> list:
                 "etf_amount",
                 "last_payment_amount",
                 "current_due",
+                "debit_adj",
+                "credit_adj",
                 *[f for f in _AR_SNAPSHOT_FIELDS if f.startswith("aging_")],
                 "amount",
                 "invoice_amount",

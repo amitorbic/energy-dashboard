@@ -84,18 +84,19 @@ DEMO = [
     ("DEMO Ranch Road Feed Store", "A", 28, 3120.55, "AFTER_DNP",
      dict(autopay="NONE", dnp_notice=17, set={"is_dnp_active": 1})),
     # ---- INACTIVE (final bill)
-    ("DEMO Main Street Books", "I", 8, 410.00, "I1_NOTICE", {}),     # not due until day 10
+    ("DEMO Main Street Books", "I", 1, 410.00, "I1_NOTICE", {}),     # not due until day 2
     ("Susan Placeholder", "I", 11, 298.75, "I1_NOTICE", {}),
-    ("DEMO Gulf Coast Seafood", "I", 14, 1675.20, "I2_CALL", dict(done={"I1_NOTICE": 4})),
+    ("DEMO Gulf Coast Seafood", "I", 6, 1675.20, "I2_CALL_02", dict(done={"I1_NOTICE": 4})),
     ("DEMO Northgate Office Suites", "I", 16, 4480.00, "I3_BROKER",
-     dict(broker=True, done={"I1_NOTICE": 6, "I2_CALL": 2})),
-    ("DEMO Lone Star Nail Salon", "I", 21, 865.90, "I4_SECOND", dict(done={"I1_NOTICE": 11, "I2_CALL": 8})),
-    ("DEMO Mesquite Pizza Co", "I", 26, 2240.00, "I5_DEMAND",
-     dict(done={"I1_NOTICE": 16, "I2_CALL": 13, "I4_SECOND": 6})),
-    ("DEMO Galleria Boutique LLC", "I", 27, 3105.60, "I5_DEMAND",
-     dict(etf=1250.00, done={"I1_NOTICE": 17, "I2_CALL": 14, "I4_SECOND": 7})),
-    ("DEMO Old Mill Warehouse", "I", 37, 7950.00, "I6_FINAL_REVIEW",
-     dict(done={"I1_NOTICE": 27, "I2_CALL": 24, "I4_SECOND": 17, "I5_DEMAND": 11})),
+     dict(broker=True, done={"I1_NOTICE": 14, "I1_AGAIN": 7, "I2_CALL_06": 3})),
+    ("DEMO Lone Star Nail Salon", "I", 21, 865.90, "I4_SECOND",
+     dict(done={"I1_NOTICE": 19, "I1_AGAIN": 12, "I2_CALL_09": 2})),
+    ("DEMO Mesquite Pizza Co", "I", 29, 2240.00, "I4_THIRD",
+     dict(done={"I1_NOTICE": 27, "I4_SECOND": 8, "I2_CALL_12": 3})),
+    ("DEMO Galleria Boutique LLC", "I", 36, 3105.60, "I5_DEMAND",
+     dict(etf=1250.00, done={"I1_NOTICE": 34, "I4_SECOND": 15, "I4_THIRD": 8, "I4B_FINAL": 1})),
+    ("DEMO Old Mill Warehouse", "I", 43, 7950.00, "I6_FINAL_NOTICE",
+     dict(done={"I1_NOTICE": 41, "I4_SECOND": 22, "I4_THIRD": 15, "I4B_FINAL": 8, "I5_DEMAND": 7})),
     ("DEMO Sandstone Builders", "I", 70, 12400.00, "HOLD_LEGAL", dict(set={"is_legal": 1})),
     # ---- a billing review (Operations) or an accepted late promise delays only the DNP (added last: numbers above stay the same)
     ("DEMO Harbor View Cafe", "A", 12, 1340.00, "WAIT_BILLING",
@@ -110,8 +111,8 @@ DEMO = [
           pay_now=500.00)),
     ("DEMO Heights Coffee House", "A", 12, 930.00, "A5_DNP_REVIEW",
      dict(autopay="NONE", done={"A1_REMINDER": 11, "A2_CALL": 2, "A3_FINAL": 1}, promise=5, late="ASK")),
-    ("DEMO Old Town Antiques", "I", 14, 720.00, "I4_SECOND",
-     dict(done={"I1_NOTICE": 4, "I2_CALL": 1}, promise=20)),
+    ("DEMO Old Town Antiques", "I", 21, 720.00, "I4_SECOND",
+     dict(done={"I1_NOTICE": 19, "I1_AGAIN": 12, "I2_CALL_09": 2}, promise=20)),
 ]
 
 _DEMO_ACCT = "account_number LIKE 'DEMO-%'"

@@ -70,6 +70,7 @@ async def closed_reason(user_id) -> Optional[str]:
 _LIMITS = {
     "call": ("collections_calls", "started_by", "started_at", "COLLECTIONS_CALLS_PER_DAY", 30, 100),
     "reply": ("collections_replies", "entered_by", "created_at", "COLLECTIONS_REPLIES_PER_DAY", 50, 200),
+    "rule": ("collections_rules", "created_by", "created_at", "COLLECTIONS_RULES_PER_DAY", 30, 100),
 }
 
 
@@ -92,7 +93,7 @@ async def limit_reached(db, kind: str, who: str) -> Optional[str]:
     mine, everyone = (await db.execute(text(
         f"SELECT COALESCE(SUM({col} = :w), 0), COUNT(*) FROM {table} "
         f"WHERE {at} > UTC_TIMESTAMP() - INTERVAL 1 DAY"), {"w": who[:100]})).one()
-    what = "test calls" if kind == "call" else "replies"
+    what = {"call": "test calls", "reply": "replies", "rule": "new rules"}[kind]
     if int(mine) >= person:
         return f"You have used your {person} {what} for the last 24 hours. Try again tomorrow."
     if int(everyone) >= total:

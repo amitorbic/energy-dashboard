@@ -1411,7 +1411,7 @@ _SNAP_COLS = (
     "account_number", "esiid", "customer_name", "segment", "segment_confidence",
     "status", "track", "total_due", "current_due", "aging_0_30", "aging_31_60",
     "aging_61_90", "aging_90_plus", "days_overdue", "last_payment_date",
-    "last_payment_amount", "broker_name", "category",
+    "last_payment_amount", "debit_adj", "credit_adj", "broker_name", "category",
 )
 
 

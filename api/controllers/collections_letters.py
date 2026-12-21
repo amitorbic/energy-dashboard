@@ -18,7 +18,7 @@ Templates and checks live in utils/collections_letters.py.
 from __future__ import annotations
 
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from sqlalchemy import text
@@ -175,6 +175,7 @@ def _fields(a: dict, today: date) -> dict[str, str]:
         "state_complaint": st.complaint if st else "",
         "deposit_amount": "",
         "pay_by_line": _pay_by_line(a, facts, today),
+        "final_notice_date": _fmt_date(today + timedelta(days=lt.FINAL_NOTICE_DAYS)),
     })
     return f
 

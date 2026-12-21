@@ -37,16 +37,18 @@ def test_call_gets_a_working_day_first():
 
 
 def test_required_steps_never_lapse():
-    for key in ("A1_REMINDER", "A3_FINAL", "A5_DNP_REVIEW", "I5_DEMAND", "I6_FINAL_REVIEW", "RED_BOUNCE_CALL",
+    for key in ("A1_REMINDER", "A3_FINAL", "A5_DNP_REVIEW", "I4_SECOND", "I4_THIRD", "I4B_FINAL", "I5_DEMAND",
+                "I6_FINAL_NOTICE", "I6_FINAL_REVIEW", "RED_BOUNCE_CALL",
                 "FIND_CONTACT", "HOLD_LEGAL"):
         assert not pb.lapsed(key, F(days_late=90), FRI)
 
 
-def test_collection_call_on_final_bill_lapses_at_second_notice():
-    done = {"I1_NOTICE": ago(10)}
+def test_collection_call_on_final_bill_lapses_at_the_next_call():
+    # calls are every other day: a missed one gives way to the next, not caught up
+    done = {"I1_NOTICE": ago(2)}
     f = dict(track="INACTIVE", has_broker=False, steps_done=done)
-    assert not pb.lapsed("I2_CALL", F(days_late=19, **f), FRI)
-    assert pb.lapsed("I2_CALL", F(days_late=20, **f), FRI)
+    assert not pb.lapsed("I2_CALL", F(days_late=4, **f), FRI)
+    assert pb.lapsed("I2_CALL", F(days_late=5, **f), FRI)
 
 
 def test_skipped_step_does_not_push_the_next_one_back():

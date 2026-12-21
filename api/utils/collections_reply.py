@@ -77,7 +77,7 @@ SCHEMA = {"name": "customer_reply", "strict": True,
           "schema": {"type": "object", "properties": _PROPS, "required": list(_PROPS), "additionalProperties": False}}
 
 
-def system_prompt(f: cc.CallFacts) -> str:
+def system_prompt(f: cc.CallFacts, guidance: tuple[str, ...] = ()) -> str:
     days = "\n".join(f"{d:%A} {d.isoformat()}" for d in (f.today + timedelta(days=n) for n in range(46)))
     kinds = "\n".join(f"- {k}: {v}" for k, v in INTENTS.items())
     return (
@@ -89,6 +89,8 @@ def system_prompt(f: cc.CallFacts) -> str:
         "is PROMISE with that day. 'Tomorrow', 'in three weeks' and 'in 30 days' are days: count from today. 'Soon', "
         "'next week' and 'next month' are not. If two readings are possible, use UNSURE.\n\n"
         f"The email arrived today. The coming days:\n{days}\n\nIntents:\n{kinds}"
+        + ("\n\nThe company's own rules for reading emails (they never override the rules above):\n"
+           + "\n".join(f"- {g}" for g in guidance) if guidance else "")
     )
 
 
@@ -152,6 +154,7 @@ class Decision:
     template: Optional[str] = None        # the answer to draft
     handoff: Optional[str] = None         # a HANDOFFS key
     stop_calls: bool = False
+    stop_emails: bool = False             # asked to stop writing, from the email address on record
 
 
 def _written(amount: Optional[float], words: str) -> bool:
@@ -168,8 +171,13 @@ def _number(v) -> Optional[float]:
     return round(float(v), 2) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
 
 
-def decide(r: dict, words: str, f: cc.CallFacts) -> Decision:
-    """The AI's reading in, the action out."""
+def decide(r: dict, words: str, f: cc.CallFacts, from_record: Optional[bool] = None) -> Decision:
+    """The AI's reading in, the action out.
+
+    from_record: True when the email came from the address on the account, False
+    when from another address, None when the sender is not known. Only True lets
+    "stop writing to me" pause emails and letters; anything else goes to a person.
+    """
     said = cc._clip(r.get("summary"), 500)
     has = {i for i in r.get("intents") or [] if i in INTENTS}
     stop_calls = "STOP_CALLS" in has
@@ -183,6 +191,20 @@ def decide(r: dict, words: str, f: cc.CallFacts) -> Decision:
             parts.append("Written in Spanish" + ("; the drafted answer is in English." if kw.get("template") else "."))
         return Decision(outcome, " ".join(p for p in parts if p), stop_calls=stop_calls, **kw)
 
+    def stop_writing() -> Decision:
+        if from_record is not True:
+            who = "another address" if from_record is False else "an unknown address"
+            return person("STOP_EMAILS", f"It came from {who}, not the email on record: nothing is paused until a "
+                                         "person checks who sent it. Nothing was drafted.")
+        note = ("From the email on record: emails and letters to the customer are paused; calls go on. A "
+                "disconnect notice the rules require still has to be given: Operations decides how.")
+        if has - {"STOP_EMAILS", "STOP_CALLS", "THANKS"}:
+            d = person("STOP_EMAILS", note + " It also asks something else, which a person answers. Nothing was drafted.")
+        else:
+            d = done("NOTHING", note)
+        d.stop_emails = True
+        return d
+
     def person(kind: str, text: str = "", template: Optional[str] = None) -> Decision:
         return done("HANDOFF", f"{HANDOFFS[kind]}.{' ' + text if text else ''}", handoff=kind, template=template)
 
@@ -194,9 +216,10 @@ def decide(r: dict, words: str, f: cc.CallFacts) -> Decision:
         return person("UNSURE")
     if "AUTO_REPLY" in has:
         return done("NOTHING", "Automatic message: nothing to answer.") if has == {"AUTO_REPLY"} else person("UNSURE")
-    for kind in ("WRONG_PERSON", "STOP_EMAILS"):
-        if kind in has:
-            return person(kind, "Nothing was drafted.")
+    if "WRONG_PERSON" in has:
+        return person("WRONG_PERSON", "Nothing was drafted.")
+    if "STOP_EMAILS" in has:
+        return stop_writing()
     for kind in ("HARDSHIP", "PERSON"):
         if kind in has:
             return person(kind, template="REPLY_PERSON")

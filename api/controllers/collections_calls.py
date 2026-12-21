@@ -33,6 +33,7 @@ from utils import collections_playbook as pb
 from utils import tester_access
 from utils.collections_letters import company_settings
 from utils.voice import cartesia, stt, tts
+from controllers import collections_rules as rulebook
 
 logger = logging.getLogger("uvicorn")
 
@@ -161,6 +162,7 @@ async def _facts(db: AsyncSession, account_id: int, today: date) -> tuple[cc.Cal
         pay_phone=co["company_toll_free"] or co["company_phone"], pay_address=co["company_pay_address"],
         agent_name=os.getenv("COLLECTIONS_AGENT_NAME", "").strip() or cc.CallFacts.agent_name,
         language=a["language"] or "en",
+        rules=await rulebook.guidance(db, calls=True),
     ), (a["step_key"] or "")
 
 

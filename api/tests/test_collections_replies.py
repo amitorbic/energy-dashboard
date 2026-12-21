@@ -154,3 +154,43 @@ def test_letters_wait_while_a_lawyer_is_unchecked():
     t = next(x for x in lt.TEMPLATES if x.channel == lt.EMAIL and x.audience == lt.CUSTOMER)
     assert not lt.blocked(lt.checks(t, "s", "b", lt.AccountState(recipient="a@test.com")))
     assert lt.blocked(lt.checks(t, "s", "b", lt.AccountState(recipient="a@test.com", legal_claim=True)))
+
+
+# ---- "stop writing to me" only counts from the email on record --------------------
+
+def _stop(from_record, intents=("STOP_EMAILS",)):
+    base = dict(language="en", intents=list(intents), pay_by=None, pay_by_amount=None, pay_now=None,
+                cannot_pay_now=False, reason=None, billing_question=None, paid_details=None, summary="Stop.")
+    return rp.decide(base, "stop writing to me", facts(), from_record=from_record)
+
+
+def test_stop_writing_from_the_email_on_record_pauses_letters():
+    d = _stop(True)
+    assert (d.outcome, d.handoff, d.template, d.stop_emails) == ("NOTHING", None, None, True)
+
+
+def test_stop_writing_with_something_else_still_pauses_but_a_person_answers():
+    d = _stop(True, ("STOP_EMAILS", "PROMISE"))
+    assert (d.handoff, d.template, d.promise, d.stop_emails) == ("STOP_EMAILS", None, None, True)
+
+
+@pytest.mark.parametrize("from_record", [False, None])
+def test_stop_writing_from_another_or_unknown_address_pauses_nothing(from_record):
+    d = _stop(from_record)
+    assert (d.handoff, d.template, d.stop_emails) == ("STOP_EMAILS", None, False)
+    assert "nothing is paused" in d.summary
+
+
+def test_stop_writing_with_a_lawyer_is_still_a_legal_hold():
+    d = _stop(True, ("STOP_EMAILS", "LEGAL"))
+    assert d.handoff == "LEGAL" and not d.stop_emails
+
+
+@pytest.mark.parametrize("sender,on_record,same", [
+    ("Pay@Test.com ", "pay@test.com", True), ("<pay@test.com>", "a@test.com; pay@test.com", True),
+    ("other@test.com", "pay@test.com", False), ("pay@test.com", None, False), ("", "pay@test.com", None),
+    (None, "pay@test.com", None),
+])
+def test_sender_is_compared_with_the_address_on_record(sender, on_record, same):
+    from controllers.collections_replies import same_address
+    assert same_address(sender, on_record) is same

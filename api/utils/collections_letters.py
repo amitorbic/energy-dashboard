@@ -32,7 +32,9 @@ from typing import Optional
 
 from utils.email_routing import get_tenant_display_name, get_tenant_website
 
-TEMPLATES_VERSION = "2026.12-13"
+TEMPLATES_VERSION = "2026.12-15"
+
+FINAL_NOTICE_DAYS = 10   # the final notice gives this many days to pay or agree a plan
 
 LEGACY = "LEGACY"
 PLACEHOLDER = "PLACEHOLDER"
@@ -177,10 +179,11 @@ _FINAL_BILL_BODY = (
     "Dear Customer,\n\n"
     "This email is to inform you that your inactive account number {account_number} "
     "({customer_name}), service address {service_address}, has a final past due balance of "
-    "${amount_due}. Please be advised that inactive accounts that are past due for more than "
-    "30 days will be sent to legal. Once that happens, it might incur legal fees and court "
-    "costs. We really would like to help you avoid all that and discuss your options in "
-    "getting the amount paid in full.\n\n"
+    "${amount_due}. Please be advised that if this balance stays unpaid, the account may be "
+    "passed to a collection agency, or we may take legal action to recover it. Where your "
+    "Agreement allows, legal fees and court costs may then be added to what you owe. We really "
+    "would like to help you avoid all that and discuss your options in getting the amount paid "
+    "in full, or agreeing a payment plan.\n\n"
     "Simply reply to this email noting payment information if payment has been mailed or made "
     "to the account recently.\n\n"
     "Thanks & Regards,\n\n" + _SIGN
@@ -248,11 +251,10 @@ TEMPLATES: tuple[Template, ...] = (
             "process a reconnect transaction for your account. If your service is disconnected "
             "and payment is not made to restore service within 5 days of disconnection, your "
             "account will be subject to early termination fees as stated in your Agreement.\n\n"
-            "If your account is not brought current, we will have to pursue legal action by "
-            "forwarding it to our attorney to a) recover past due amounts, b) recover any amount "
-            "that may result from termination of the contract and any legal fees that might occur, "
-            "and c) report your payment history to the rating agencies.\n\n"
-            "The consequences will include high deposits for re-connection and a higher rate for "
+            "If your account is not brought current, we may pursue legal action by forwarding it "
+            "to our attorney to a) recover past due amounts, and b) recover any amount that may "
+            "result from termination of the contract, and legal fees where your Agreement allows.\n\n"
+            "The consequences may include high deposits for re-connection and a higher rate for "
             "service in the future. If {company_name} holds a deposit for your account, it will be "
             "applied to your final bill (if applicable) and the remaining deposit will be either "
             "returned or transferred to the new REP, at the customer's designation and with the "
@@ -274,7 +276,7 @@ TEMPLATES: tuple[Template, ...] = (
         "INACTIVE_NOTICE", "Final bill: first reminder", EMAIL, CUSTOMER, LEGACY,
         subject="First Reminder: Outstanding Balance for Inactive Account: {account_number}",
         body=_FINAL_BILL_BODY,
-        steps=("I1_NOTICE",),
+        steps=("I1_NOTICE", "I1_AGAIN"),
         note="The company's saved letter (2019). Left out: 'an additional 30% from the total amount "
              "due', because no such charge was found in the old contract.",
     ),
@@ -283,7 +285,34 @@ TEMPLATES: tuple[Template, ...] = (
         subject="Second Reminder: Outstanding Balance for Inactive Account: {account_number}",
         body=_FINAL_BILL_BODY,
         steps=("I4_SECOND",),
-        note="Same wording as the first reminder; only the subject changes (decided 2026-12-19).",
+        note="Collection letter 1. Same wording as the first reminder; only the subject changes "
+             "(decided 2026-12-19). Also post a printed copy to the billing address.",
+    ),
+    Template(
+        "INACTIVE_THIRD", "Final bill: third reminder", EMAIL, CUSTOMER, LEGACY,
+        subject="Third Reminder: Outstanding Balance for Inactive Account: {account_number}",
+        body=_FINAL_BILL_BODY,
+        steps=("I4_THIRD",),
+        note="Collection letter 2 (2020 timeline). Same wording as the first reminder; only the subject "
+             "changes. Also post a printed copy to the billing address.",
+    ),
+    Template(
+        "AGENCY_NOTICE", "Final notice before a collection agency", EMAIL, CUSTOMER, PLACEHOLDER,
+        subject="Final Notice: Outstanding Balance for Inactive Account: {account_number}",
+        body=(
+            "Dear Customer,\n\n"
+            "We have not received payment of the final bill on your inactive account {account_number} "
+            "({customer_name}), nor an answer to our letters and calls. The amount owed is ${amount_due}.\n\n"
+            "Please pay the full amount, or contact us to agree a payment plan, by {final_notice_date}. "
+            "If we have not heard from you by then, the account will be passed to a collection agency.\n\n"
+            "If you have already paid, or believe this is a mistake, please reply to this email or call "
+            "{company_phone}.\n\n"
+            "Regards,\n\n" + _SIGN
+        ),
+        steps=("I6_FINAL_NOTICE",),
+        manager=True,
+        note="New wording from the 2020 final notice, without its warnings about what an agency may "
+             "do. Needs a compliance check before real use. A manager sends every one.",
     ),
     Template(
         "DEMAND_LETTER", "Demand letter", LETTER, CUSTOMER, LEGACY,
@@ -300,10 +329,10 @@ TEMPLATES: tuple[Template, ...] = (
             "made to satisfy this debt in its entirety for the amount stated above to "
             "{company_name} within ten (10) days of receipt of this letter. If payment is not "
             "forthcoming and no arrangements are made to satisfy the debt within the timeline, we "
-            "will have to pursue all legal means to collect this debt, and request all remedies "
-            "available by law. Attorney's fees, legal expenses and court costs incurred in "
-            "collecting this debt will be assessed to you pursuant to Texas Civil Practice & "
-            "Remedies Code § 38.002.\n\n"
+            "may pursue legal action to collect this debt, and request the remedies available by "
+            "law. In that case we may ask the court to award attorney's fees, legal expenses and "
+            "court costs against you, where your Agreement and Texas Civil Practice & Remedies Code "
+            "Chapter 38 allow.\n\n"
             "To avoid further legal action, please call {company_phone} to make payment "
             "arrangements within the given timeline. Payments can be made by credit card, auto "
             "debit or cash deposit. Alternatively, you may send a check payable to {company_name} "
@@ -338,10 +367,10 @@ TEMPLATES: tuple[Template, ...] = (
             "made to satisfy this debt in its entirety for the amount stated above to "
             "{company_name} within ten (10) days of receipt of this letter. If payment is not "
             "forthcoming and no arrangements are made to satisfy the debt within the timeline, we "
-            "will have to pursue all legal means to collect this debt, and request all remedies "
-            "available by law. Attorney's fees, legal expenses and court costs incurred in "
-            "collecting this debt will be assessed to you pursuant to Texas Civil Practice & "
-            "Remedies Code § 38.002.\n\n"
+            "may pursue legal action to collect this debt, and request the remedies available by "
+            "law. In that case we may ask the court to award attorney's fees, legal expenses and "
+            "court costs against you, where your Agreement and Texas Civil Practice & Remedies Code "
+            "Chapter 38 allow.\n\n"
             "To avoid further legal action, please call {company_phone} to make payment "
             "arrangements within the given timeline. Payments can be made by credit card, auto "
             "debit or cash deposit. Alternatively, you may send a check payable to {company_name} "
@@ -362,9 +391,9 @@ TEMPLATES: tuple[Template, ...] = (
             "A demand letter for your electricity invoice is attached. You received this letter "
             "because you have an outstanding balance for your final invoice with {company_name} "
             "that has not been paid many days past the due date.\n\n"
-            "This will be our last attempt at collecting this debt before we file a report with "
-            "the credit reporting agencies and forward your debt for further collection through "
-            "the legal system.\n\n"
+            "If the balance is not paid, or a payment plan agreed, within the time the letter "
+            "gives, the account may be passed to a collection agency, or we may take legal action "
+            "to recover it.\n\n"
             "If you think you have received this by mistake or a payment has been made to the "
             "account, please reply to this email or call our Collections Department at "
             "{company_phone}.\n\nThank you,\n\n" + _SIGN + "\n\n" + _CONFIDENTIAL
@@ -375,7 +404,7 @@ TEMPLATES: tuple[Template, ...] = (
         "LAST_NOTICE", "Final bill: final reminder", EMAIL, CUSTOMER, LEGACY,
         subject="Final Reminder: Outstanding Balance for Inactive Account: {account_number}",
         body=_FINAL_BILL_BODY,
-        steps=("I6_FINAL_REVIEW",),
+        steps=("I4B_FINAL",),
         manager=True,
         note="Same wording as the first reminder; only the subject changes (decided 2026-12-19).",
     ),
@@ -600,7 +629,7 @@ TEMPLATES: tuple[Template, ...] = (
             "• If they question the charges: pass it to Operations. The bill is still due: ask for payment.\n"
             "• Record: Talked, No answer, or Promised (with the date)."
         ),
-        steps=("I2_CALL",),
+        steps=("I2_CALL", *(f"I2_CALL_{n:02d}" for n in range(2, 16))),   # every inactive collection call
         note="Short form of the final-bill notice.",
     ),
     Template(

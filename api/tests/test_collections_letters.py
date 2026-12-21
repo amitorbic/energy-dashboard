@@ -1,7 +1,9 @@
+import re
 """Pure tests for the letter templates, rendering and compliance checks (no DB)."""
 from datetime import date
 
 from utils import collections_letters as lt
+from utils import collections_playbook as pb
 
 
 def _full_fields(**over):
@@ -13,6 +15,7 @@ def _full_fields(**over):
         "usage_balance": "1,000.00", "etf_amount": "234.50", "promise_date": "12/24/2026",
         "plan_terms": "[Installment amounts and dates]",
         "earliest_disconnect_date": "12/28/2026", "deposit_amount": "300.00", "pay_by_line": "Please pay the full balance now.",
+        "final_notice_date": "01/05/2027",
         "state_complaint": lt.state_text("TX").complaint,
     })
     f.update(over)
@@ -33,7 +36,7 @@ def test_every_step_letter_exists_and_keys_unique():
     keys = [t.key for t in lt.TEMPLATES]
     assert len(keys) == len(set(keys))
     for step in ("A1_REMINDER", "A2_CALL", "A3_FINAL", "A4_BROKER", "A5_DNP_REVIEW",
-                 "I1_NOTICE", "I2_CALL", "I3_BROKER", "I4_SECOND", "I6_FINAL_REVIEW", "RED_BOUNCE_CALL"):
+                 "I1_NOTICE", "I2_CALL", "I3_BROKER", "I4_SECOND", "I4B_FINAL", "RED_BOUNCE_CALL"):
         assert lt.template_for_step(step) is not None, step
     assert lt.template_for_step("FIND_CONTACT") is None
 
@@ -185,7 +188,22 @@ def test_payment_arrangement_never_waives_the_disconnect_notice():
 
 def test_only_the_answers_to_customer_emails_still_use_placeholder_wording():
     left = {t.key for t in lt.TEMPLATES if t.source == lt.PLACEHOLDER and t.channel != lt.CALL}
-    assert left == {"REPLY_OPTIONS", "REPLY_MANAGER", "REPLY_PAID", "REPLY_BILLING", "REPLY_PERSON"}
+    # plus the 2020 final notice, which a manager sends and compliance still has to check
+    assert left == {"REPLY_OPTIONS", "REPLY_MANAGER", "REPLY_PAID", "REPLY_BILLING", "REPLY_PERSON", "AGENCY_NOTICE"}
+    assert lt.template("AGENCY_NOTICE").manager
+
+
+def test_final_notice_makes_no_threats():
+    body = lt.template("AGENCY_NOTICE").body.lower()
+    assert "{final_notice_date}" in body and "{amount_due}" in body and "payment plan" in body
+    for word in ("credit", "legal", "court", "law", "sue", "fees"):
+        assert word not in body, word
+
+
+def test_every_inactive_step_to_the_customer_has_wording():
+    for s in pb.INACTIVE_STEPS:
+        if s.recipient == pb.CUSTOMER and s.channel in (pb.EMAIL, pb.CALL):
+            assert lt.template_for_step(s.key, has_etf=False) is not None, s.key
 
 
 def test_payment_received_shows_no_bank_details():
@@ -230,3 +248,23 @@ def test_waiting_letter_checks_follow_the_hold(monkeypatch):
     assert not lawyer_block()
     sent = {**item, "status": cl.SENT_LOCAL}
     assert asyncio.run(cl._live(None, sent)) is sent
+
+
+def test_final_bill_final_reminder_goes_before_the_demand_letter():
+    from utils import collections_playbook as pb
+    keys = [s.key for s in pb.INACTIVE_STEPS]
+    assert lt.template_for_step("I4B_FINAL").key == "LAST_NOTICE"
+    assert keys.index("I4B_FINAL") < keys.index("I5_DEMAND")
+    assert lt.template_for_step("I6_FINAL_REVIEW") is None   # manager review only, no email
+
+
+def test_letters_only_threaten_what_the_company_really_does():
+    # decided 2026-12-21: legal action is real (court), credit reporting mostly is not,
+    # legal fees only where the customer's Agreement allows; nothing is certain until the manager decides
+    for t in lt.TEMPLATES:
+        body = (t.subject + " " + t.body).lower().replace("\n", " ")
+        for phrase in ("credit report", "credit bureau", "rating agenc", "will be sent to legal",
+                       "will have to pursue", "will be assessed"):
+            assert phrase not in body, (t.key, phrase)
+        if "fees" in body and ("legal" in body or "attorney" in body):
+            assert re.search(r"agreement[^.]{0,80}allow", body), t.key

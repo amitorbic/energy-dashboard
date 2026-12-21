@@ -162,6 +162,19 @@ async def _gather(db: AsyncSession, today: date, account_id: Optional[int] = Non
           ON m.account_id = s.account_id AND m.as_of = i.as_of
     """))).mappings().all()}
 
+    # the account's lines on its latest sheet, added up: what is not late yet, and net adjustments
+    sheet_sums = {r["account_id"]: r for r in (await db.execute(text(f"""
+        SELECT s.account_id, SUM(COALESCE(s.current_due, 0)) AS current_due,
+               SUM(COALESCE(s.debit_adj, 0)) - SUM(COALESCE(s.credit_adj, 0)) AS net_adj
+        FROM collections_ar_snapshot s
+        JOIN collections_ar_imports i ON i.id = s.import_id
+        JOIN (SELECT s2.account_id, MAX(i2.as_of) AS as_of
+              FROM collections_ar_snapshot s2 JOIN collections_ar_imports i2 ON i2.id = s2.import_id
+              WHERE s2.account_id IN ({idlist}) GROUP BY s2.account_id) m
+          ON m.account_id = s.account_id AND m.as_of = i.as_of
+        GROUP BY s.account_id
+    """))).mappings().all()}
+
     bounces: dict[int, date] = {}
     for aid, d in (await db.execute(text(f"""
         SELECT a.id, MAX(COALESCE(DATE(p.bounced_at), p.payment_date))
@@ -206,9 +219,13 @@ async def _gather(db: AsyncSession, today: date, account_id: Optional[int] = Non
         UNION ALL
         SELECT account_id, 'STOP_CALLS', handled_at FROM collections_replies
         WHERE account_id IN ({idlist}) AND stop_calls = 1
+        UNION ALL
+        SELECT account_id, 'STOP_EMAILS', handled_at FROM collections_replies
+        WHERE account_id IN ({idlist}) AND stop_emails = 1
     """))).all()
     legal_claims = {i for i, kind, handled in said if kind == "LEGAL" and not handled}
     no_calls = {i for i, kind, _ in said if kind == "STOP_CALLS"}
+    no_written = {i for i, kind, _ in said if kind == "STOP_EMAILS"}
 
     facts = []
     for a in accts:
@@ -261,6 +278,9 @@ async def _gather(db: AsyncSession, today: date, account_id: Optional[int] = Non
             promise_made_on=promise["made_on"] if promise else None,
             legal_claim=a["id"] in legal_claims,
             no_calls=a["id"] in no_calls,
+            no_written=a["id"] in no_written,
+            current_due=float((sheet_sums.get(a["id"]) or {}).get("current_due") or 0),
+            adjustments_due=max(0.0, float((sheet_sums.get(a["id"]) or {}).get("net_adj") or 0)),
             off_sheet=bool(s and as_of and _d(s["as_of"]) < as_of),
             steps_done=done,
             steps_skipped=tuple(sorted(skipped)),
@@ -308,9 +328,11 @@ async def run_playbook(db: AsyncSession, today: Optional[date] = None) -> dict:
     today = today or date.today()
     billing = await sync_from_billing(db)
     facts, data = await _gather(db, today)
+    from controllers.collections_rules import tuning      # the company's approved rules
+    tune = await tuning(db)
     counts: dict[str, int] = {}
     for f in facts:
-        dec = pb.decide(f, today)
+        dec = pb.decide(f, today, tune)
         await _store(db, f, dec)
         if dec:
             counts[dec.step_key] = counts.get(dec.step_key, 0) + 1
@@ -619,7 +641,8 @@ async def redecide(db: AsyncSession, account_id: int, today: Optional[date] = No
     """Re-run the playbook for one account (after a step, or a DNP request)."""
     today = today or date.today()
     facts, _ = await _gather(db, today, account_id=account_id)
-    dec = pb.decide(facts[0], today) if facts else None
+    from controllers.collections_rules import tuning
+    dec = pb.decide(facts[0], today, await tuning(db)) if facts else None
     if facts:
         await _store(db, facts[0], dec)
     else:

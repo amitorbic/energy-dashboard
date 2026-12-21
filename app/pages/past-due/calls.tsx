@@ -4,6 +4,7 @@ import PastDueLayout from "../../components/PastDueLayout";
 import api from "../../utils/api";
 import { apiErrorMessage } from "../../utils/apiError";
 import { ErrorBox, Loading, Panel, Table } from "../../components/ReportBits";
+import TeachRule from "../../components/TeachRule";
 import { OUTCOME, Transcript } from "../../components/TestCall";
 
 // Calls the agent made. The ones a person has to follow up come first.
@@ -77,6 +78,7 @@ export default function CallsPage() {
               open === r.id ? (
                 <div className="max-w-3xl">
                   <Transcript lines={r.messages.map((m) => ({ who: m.role === "user" ? "customer" : "agent", text: m.content }))} />
+                  <TeachRule />
                 </div>
               ) : null
             }

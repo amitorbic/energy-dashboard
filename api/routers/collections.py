@@ -567,6 +567,8 @@ async def agent_redecide(
 from controllers import collections_calls as calls
 from controllers import collections_letters as letters
 from controllers import collections_replies as replies
+from controllers import collections_bench as bench
+from utils import collections_bench as bench_situations
 
 
 class DraftRequest(BaseModel):
@@ -591,6 +593,7 @@ MAX_CALL_AUDIO = 10 * 1024 * 1024     # 30 seconds of speech is well under 1 MB
 
 class ReplyRequest(BaseModel):
     body: str = _Field(..., min_length=1, max_length=40000)
+    from_email: Optional[str] = _Field(None, max_length=255)   # who sent it: only the email on record can stop letters
 
 
 class CallStart(BaseModel):
@@ -686,7 +689,7 @@ async def agent_reply_read(account_id: int, body: ReplyRequest, db: AsyncSession
                            user: dict = Depends(require_auth)):
     """Read a pasted customer email and act on it. DEMO accounts only; the answer is drafted, never emailed."""
     try:
-        return await replies.read(db, account_id, body.body, _actor(user))
+        return await replies.read(db, account_id, body.body, _actor(user), from_email=body.from_email)
     except calls.CallProviderError as e:
         raise HTTPException(status_code=502, detail=str(e))
     except ValueError as e:
@@ -719,6 +722,119 @@ async def agent_letter_mode(
         return await letters.set_mode(db, template_key, payload.mode, _actor(user), user.get("role"))
     except ValueError as e:
         raise _http(e)
+
+
+# ---- the agent's rulebook ---------------------------------------------------
+
+from controllers import collections_rules as rulebook
+from utils import ai_provider
+
+
+class RuleTextRequest(BaseModel):
+    text: str = _Field(..., min_length=1, max_length=2000)
+
+
+class RuleRetireRequest(BaseModel):
+    why: Optional[str] = _Field(None, max_length=500)
+
+
+class AISettingRequest(BaseModel):
+    provider: str = _Field(..., max_length=10)
+    local_model: Optional[str] = _Field(None, max_length=80)
+
+
+def _manager_only(user: dict, what: str):
+    if not letters.is_manager(user.get("role")):
+        raise HTTPException(status_code=403, detail=f"Only a manager can {what}.")
+
+
+@router.get("/agent/bench")
+async def agent_bench(user: dict = Depends(require_auth)):
+    """The practice situations: made-up customers the agent is tried on."""
+    return {"situations": bench_situations.listing()}
+
+
+@router.post("/agent/bench/{key}/run")
+async def agent_bench_run(key: str, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """Try the agent on one situation, on a demo account. Nothing is saved or sent."""
+    try:
+        return await bench.run(db, key)
+    except calls.CallProviderError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.get("/agent/rules")
+async def agent_rules(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """The rulebook, the settings the rules have changed, and which AI reads them."""
+    out = await rulebook.list_rules(db)
+    out["is_manager"] = letters.is_manager(user.get("role"))
+    out["is_admin"] = letters.is_admin(user.get("role"))
+    return out
+
+
+@router.post("/agent/rules")
+async def agent_rule_add(body: RuleTextRequest, db: AsyncSession = Depends(get_db),
+                         user: dict = Depends(require_auth)):
+    try:
+        return await rulebook.add(db, body.text, _actor(user))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.put("/agent/rules/{rule_id}")
+async def agent_rule_edit(rule_id: int, body: RuleTextRequest, db: AsyncSession = Depends(get_db),
+                          user: dict = Depends(require_auth)):
+    try:
+        return await rulebook.edit(db, rule_id, body.text, _actor(user))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/rules/{rule_id}/read")
+async def agent_rule_read(rule_id: int, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """The agent reads the rule and says how it will follow it (and what it would change on test accounts)."""
+    try:
+        return await rulebook.read_rule(db, rule_id, _actor(user))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/rules/{rule_id}/approve")
+async def agent_rule_approve(rule_id: int, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    _manager_only(user, "approve a rule")
+    try:
+        return await rulebook.approve(db, rule_id, _actor(user))
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.post("/agent/rules/{rule_id}/retire")
+async def agent_rule_retire(rule_id: int, body: RuleRetireRequest, db: AsyncSession = Depends(get_db),
+                            user: dict = Depends(require_auth)):
+    _manager_only(user, "retire a rule")
+    try:
+        return await rulebook.retire(db, rule_id, _actor(user), body.why)
+    except ValueError as e:
+        raise _http(e)
+
+
+@router.get("/agent/ai")
+async def agent_ai(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    """Which AI reads emails and rules, and the models installed in the local AI."""
+    return {**await ai_provider.current(db), "local": await ai_provider.local_models()}
+
+
+@router.put("/agent/ai")
+async def agent_ai_set(body: AISettingRequest, db: AsyncSession = Depends(get_db),
+                       user: dict = Depends(require_auth)):
+    if not letters.is_admin(user.get("role")):
+        raise HTTPException(status_code=403, detail="Only an admin can change which AI the agent uses.")
+    try:
+        return await ai_provider.save(db, body.provider, body.local_model, _actor(user))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/agent/accounts/{account_id}/preview")

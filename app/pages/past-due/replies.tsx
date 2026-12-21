@@ -23,6 +23,7 @@ interface ReplyRow {
   answer_status: OutboxItem["status"] | null;
   handoff: string | null;
   needs_person: boolean;
+  stop_emails: boolean;
   handled_by: string | null;
   created_at: string;
 }
@@ -30,6 +31,7 @@ interface DemoAccount {
   id: number;
   account_number: string;
   customer_name: string;
+  customer_email: string | null;
   total_due: number;
   track: string;
 }
@@ -69,6 +71,7 @@ function Result({ r }: { r: ReplyRow }) {
           </span>
         </p>
       )}
+      {r.stop_emails && <p style={{ color: "var(--amber-light)" }}>Emails and letters to this customer are paused.</p>}
       {r.needs_person && r.handoff && <p style={{ color: "var(--amber-light)" }}>For a person: {r.handoff}</p>}
       {r.handled_by && <p style={{ color: "var(--ct-text-muted)" }}>Handled by {r.handled_by}</p>}
     </div>
@@ -82,6 +85,7 @@ export default function RepliesPage() {
   const [busy, setBusy] = useState<number | "read" | null>(null);
   const [account, setAccount] = useState("");
   const [body, setBody] = useState("");
+  const [fromEmail, setFromEmail] = useState("");
   const [result, setResult] = useState<ReplyRow | null>(null);
 
   const load = useCallback(
@@ -114,7 +118,7 @@ export default function RepliesPage() {
     return act(
       "read",
       async () => {
-        const r = await api.post(`/collections/agent/accounts/${account}/reply`, { body });
+        const r = await api.post(`/collections/agent/accounts/${account}/reply`, { body, from_email: fromEmail.trim() || null });
         setResult(r.data);
         setBody("");
       },
@@ -133,12 +137,15 @@ export default function RepliesPage() {
           <Panel
             title="Try a customer email"
             tour="reply-try"
-            note="Demo accounts only: the text goes to OpenAI, so use made-up emails. The result is saved on the account and the answer waits in the Outbox. Nothing is emailed."
+            note="Demo accounts only: the text goes to the AI picked on the Rulebook page (a local model or OpenAI), so use made-up emails. The result is saved on the account and the answer waits in the Outbox. Nothing is emailed."
           >
             <div className="space-y-2 text-xs max-w-3xl">
               <select
                 value={account}
-                onChange={(e) => setAccount(e.target.value)}
+                onChange={(e) => {
+                  setAccount(e.target.value);
+                  setFromEmail(data.accounts.find((a) => String(a.id) === e.target.value)?.customer_email ?? "");
+                }}
                 className="w-full rounded-[var(--r-md)] border px-2 py-1"
                 style={fieldStyle}
                 aria-label="Account"
@@ -156,6 +163,19 @@ export default function RepliesPage() {
                   <button key={s.name} onClick={() => setBody(s.text)} className={btn} style={plain}>{s.name}</button>
                 ))}
               </div>
+              <input
+                type="email"
+                value={fromEmail}
+                onChange={(e) => setFromEmail(e.target.value)}
+                placeholder="From (sender's email address)"
+                className="w-full rounded-[var(--r-md)] border px-2 py-1"
+                style={fieldStyle}
+                aria-label="From"
+              />
+              <p style={{ color: "var(--ct-text-muted)" }}>
+                Filled in with the email on record. Change it to test a reply from someone else: only the email on
+                record can ask us to stop writing.
+              </p>
               <textarea
                 value={body}
                 onChange={(e) => setBody(e.target.value)}

@@ -13,6 +13,7 @@ utils/collections_reply.py; the AI only describes the email.
 from __future__ import annotations
 
 import json
+import re
 import logging
 import os
 from datetime import date, timezone
@@ -33,8 +34,10 @@ from controllers.collections import (
 from models.collections import ActorType, EventType
 from utils import collections_call as cc
 from utils import collections_letters as lt
+from utils import collections_playbook as pb
 from utils import collections_reply as rp
-from utils import tester_access
+from utils import ai_provider, tester_access
+from controllers import collections_rules as rulebook
 
 logger = logging.getLogger(__name__)
 
@@ -46,23 +49,34 @@ def _model() -> str:
     return os.getenv("COLLECTIONS_REPLY_MODEL", "").strip() or calls.DEFAULT_MODEL
 
 
-async def understand(words: str, f: cc.CallFacts) -> dict:
-    """The AI's reading of the email, as the fixed form."""
-    r = await calls._client.chat.completions.create(
-        model=_model(), temperature=0, max_completion_tokens=600,
-        messages=[{"role": "system", "content": rp.system_prompt(f)},
-                  {"role": "user", "content": rp.prompt_email(words)}],
-        response_format={"type": "json_schema", "json_schema": rp.SCHEMA},
-    )
-    out = json.loads(r.choices[0].message.content or "")
-    if not isinstance(out, dict):
-        raise ValueError("not a form")
-    return out
+async def understand(words: str, f: cc.CallFacts, ai: Optional[dict] = None,
+                     guidance: tuple[str, ...] = ()) -> dict:
+    """The AI's reading of the email, as the fixed form.
+
+    ai: the company's choice (local model or OpenAI). guidance: its approved
+    rulebook rules about reading emails, added to the instructions.
+    """
+    ai = ai or {"provider": ai_provider.OPENAI, "model": _model()}
+    return await ai_provider.chat_json(ai, rp.system_prompt(f, guidance), rp.prompt_email(words), rp.SCHEMA)
 
 
-async def read(db: AsyncSession, account_id: int, body: str, entered_by: str, today: Optional[date] = None) -> dict:
-    """Read one reply and do what it asks for, within the rules."""
+def same_address(sender: Optional[str], on_record: Optional[str]) -> Optional[bool]:
+    """Is the sender one of the account's email addresses? None when the sender is not given."""
+    sender = (sender or "").strip().strip("<>").lower()
+    if not sender:
+        return None
+    return sender in {e.strip().strip("<>").lower() for e in re.split(r"[;,\s]+", on_record or "") if e.strip()}
+
+
+async def read(db: AsyncSession, account_id: int, body: str, entered_by: str, today: Optional[date] = None,
+               from_email: Optional[str] = None) -> dict:
+    """Read one reply and do what it asks for, within the rules.
+
+    from_email is who sent it. It is never shown to the AI; it is only compared with
+    the account's email, because only the customer on record can ask us to stop writing.
+    """
     today = today or date.today()
+    from_email = (from_email or "").strip()[:255] or None
     words = rp.own_words(body)
     if not words:
         raise CollectionsRuleViolation("There is no text from the customer in this email.")
@@ -72,20 +86,35 @@ async def read(db: AsyncSession, account_id: int, body: str, entered_by: str, to
     full = await tester_access.limit_reached(db, "reply", entered_by)
     if full:
         raise CollectionsRuleViolation(full)
+    ai = await ai_provider.current(db)
+    if ai["provider"] == ai_provider.OPENAI:
+        ai["model"] = _model()
+    guidance = await rulebook.guidance(db)
     await db.rollback()                         # do not hold the database while the AI reads
     try:
-        form = await understand(words, f)
+        form = await understand(words, f, ai, guidance)
     except Exception as e:
         logger.error("Reading a reply failed: %s", e)
         raise calls.CallProviderError("The AI could not read the email. Nothing was changed; try again.") from e
-    d = rp.decide(form, words, f)
+    on_record = (await db.execute(text("SELECT customer_email FROM collections_accounts WHERE id = :a"),
+                                  {"a": account_id})).scalar()
+    d = rp.decide(form, words, f, from_record=same_address(from_email, on_record))
+    got, _ = await agent._gather(db, today, account_id=account_id)
+    if got and pb.with_manager(got[0]) and d.template:
+        # past the third letter only the manager writes to this customer
+        d.template = None
+        if d.outcome != "HANDOFF":
+            d.outcome = "MANAGER"
+        d.summary += " The manager has this account now (demand letter stage), so the agent drafts no answer."
 
     reply_id = (await db.execute(text("""
         INSERT INTO collections_replies
-          (account_id, body, language, understood, outcome, summary, handoff_kind, stop_calls, entered_by, created_at)
-        VALUES (:a, :b, :l, :u, :o, :s, :h, :c, :by, UTC_TIMESTAMP())
-    """), {"a": account_id, "b": words, "l": form.get("language") or "other", "u": json.dumps(form), "o": d.outcome,
-           "s": d.summary, "h": d.handoff, "c": int(d.stop_calls), "by": entered_by[:100]})).lastrowid
+          (account_id, from_address, body, language, understood, outcome, summary, handoff_kind, stop_calls,
+           stop_emails, entered_by, created_at)
+        VALUES (:a, :fr, :b, :l, :u, :o, :s, :h, :c, :se, :by, UTC_TIMESTAMP())
+    """), {"a": account_id, "fr": from_email, "b": words, "l": form.get("language") or "other", "u": json.dumps(form),
+           "o": d.outcome, "s": d.summary, "h": d.handoff, "c": int(d.stop_calls), "se": int(d.stop_emails),
+           "by": entered_by[:100]})).lastrowid
     await _write_timeline(
         db=db, account_id=account_id, actor_type=ActorType.LLM_AGENT, actor_name=AGENT_NAME,
         event_type=EventType.AGENT_ESCALATION if d.handoff else EventType.AGENT_NOTE,
@@ -155,6 +184,7 @@ def _out(r) -> dict:
         "outbox_id": r["outbox_id"], "answer_name": t.name if t else None, "answer_status": r["answer_status"],
         "handoff": rp.HANDOFFS.get(r["handoff_kind"] or ""),
         "needs_person": bool(r["handoff_kind"] and not r["handled_at"]), "handled_by": r["handled_by"],
+        "stop_emails": bool(r.get("stop_emails")),
         "created_at": r["created_at"].replace(tzinfo=timezone.utc).isoformat(),
     }
 
@@ -175,7 +205,7 @@ async def list_replies(db: AsyncSession, limit: int = 100) -> dict:
         _SELECT + " ORDER BY (r.handoff_kind IS NOT NULL AND r.handled_at IS NULL) DESC, r.id DESC LIMIT :n"
     ), {"n": limit})).mappings().all()
     demo = (await db.execute(text(
-        "SELECT id, account_number, customer_name, total_due, track FROM collections_accounts "
+        "SELECT id, account_number, customer_name, customer_email, total_due, track FROM collections_accounts "
         "WHERE account_number LIKE 'DEMO-%' AND is_paid = 0 AND total_due > 0 ORDER BY account_number"
     ))).mappings().all()
     return {"rows": [_out(r) for r in rows], "accounts": [{**a, "total_due": float(a["total_due"])} for a in demo]}

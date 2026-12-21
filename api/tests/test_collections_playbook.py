@@ -187,35 +187,65 @@ def test_no_contact_means_find_one():
 
 
 def test_inactive_track_has_its_own_playbook():
-    early = pb.decide(F(track="INACTIVE", days_late=4), TODAY)
-    assert early.step_key == "I1_NOTICE" and early.due_on == TODAY + timedelta(days=6)   # day 10
+    early = pb.decide(F(track="INACTIVE", days_late=1), TODAY)
+    assert early.step_key == "I1_NOTICE" and early.due_on == TODAY + timedelta(days=1)   # day 2
     d = pb.decide(F(track="INACTIVE", days_late=30), TODAY)
     assert d.step_key == "I1_NOTICE" and d.due_on == TODAY
     done = {"I1_NOTICE": ago(40), "I2_CALL": ago(30), "I3_BROKER": ago(28), "I4_SECOND": ago(20)}
+    assert pb.decide(F(track="INACTIVE", days_late=60, steps_done=done), TODAY).step_key == "I4_THIRD"
+    done["I4_THIRD"] = ago(14)
+    assert pb.decide(F(track="INACTIVE", days_late=60, steps_done=done), TODAY).step_key == "I4B_FINAL"
+    done["I4B_FINAL"] = ago(10)
     assert pb.decide(F(track="INACTIVE", days_late=60, steps_done=done), TODAY).step_key == "I5_DEMAND"
+    done["I5_DEMAND"] = ago(9)
+    d = pb.decide(F(track="INACTIVE", days_late=60, steps_done=done), TODAY)
+    assert d.step_key == "I6_FINAL_NOTICE" and d.due_on == TODAY    # a week after the demand: overdue, so due now
+    done["I6_FINAL_NOTICE"] = ago(3)
+    d = pb.decide(F(track="INACTIVE", days_late=60, steps_done=done), TODAY)
+    assert d.step_key == "I6_FINAL_REVIEW" and d.due_on == TODAY + timedelta(days=7)    # 10 days after it
 
 
-@pytest.mark.parametrize("disputed,promise,status,held", [
-    (True, None, None, True), (False, 2, pb.PROMISE_APPROVED, True), (False, 0, pb.PROMISE_PLAN_PAID, True),
-    (False, -1, pb.PROMISE_APPROVED, False), (False, 2, pb.PROMISE_OPEN, False),
-    (False, 2, pb.PROMISE_PLAN_OFFERED, False), (False, 2, pb.PROMISE_NEEDS_APPROVAL, False),
-    (False, None, None, False)])
-def test_dnp_functions_refuse_while_held(monkeypatch, disputed, promise, status, held):
-    from types import SimpleNamespace
-    from controllers import collections as c
+def test_inactive_timeline_2020():
+    days = {s.key: s.min_days_late for s in pb.INACTIVE_STEPS}
+    calls = [s for s in pb.INACTIVE_STEPS if s.channel == pb.CALL]
+    assert len(calls) == 15                                          # 3 a week, weeks 1-5
+    assert all(not c.required and c.recipient == pb.CUSTOMER for c in calls)
+    assert max(c.min_days_late for c in calls) < days["I5_DEMAND"]  # no calls once the manager has it
+    assert days["I1_NOTICE"] == 2 and 7 < days["I1_AGAIN"] <= 14
+    assert 14 < days["I3_BROKER"] <= 21
+    assert days["I4_SECOND"] <= 21 < days["I4_THIRD"] <= 28 < days["I4B_FINAL"] <= 35
+    for k in ("I5_DEMAND", "I6_FINAL_NOTICE", "I6_FINAL_REVIEW"):
+        assert pb.step_by_key(k).required
+    assert [s.key for s in pb.INACTIVE_STEPS][-3:] == ["I5_DEMAND", "I6_FINAL_NOTICE", "I6_FINAL_REVIEW"]
 
-    async def promises(db, ids):
-        if promise is None:
-            return {}
-        return {1: {"on": date.today() + timedelta(days=promise), "status": status}}
-    monkeypatch.setattr(c, "latest_promises", promises)
 
-    run = c._refuse_dnp_if_held(None, SimpleNamespace(id=1, is_disputed=disputed))
-    if held:
-        with pytest.raises(c.CollectionsRuleViolation):
-            asyncio.run(run)
-    else:
-        asyncio.run(run)
+def test_an_account_that_comes_in_late_does_not_catch_up_missed_calls():
+    # day 20, first reminder just sent: the week 1-2 calls and the second reminder are passed over
+    d = pb.decide(F(track="INACTIVE", days_late=20, has_broker=False, steps_done={"I1_NOTICE": ago(0)}), TODAY)
+    assert d.step_key.startswith("I2_CALL_") and pb.step_by_key(d.step_key).min_days_late >= 19
+
+
+def test_a_call_does_not_push_the_next_letter_back():
+    done = {"I1_NOTICE": ago(27), "I4_SECOND": ago(8), "I2_CALL_12": ago(3)}
+    d = pb.decide(F(track="INACTIVE", days_late=29, has_broker=False, steps_done=done), TODAY)
+    assert d.step_key == "I4_THIRD" and d.due_on == TODAY
+    # but letters still keep 5 days apart: an account that came in late gets them a week apart, not daily
+    d = pb.decide(F(track="INACTIVE", days_late=50, steps_done={"I1_NOTICE": ago(4), "I4_SECOND": ago(1)}), TODAY)
+    assert d.step_key == "I4_THIRD" and d.due_on == TODAY + timedelta(days=4)
+
+
+def test_agent_stops_once_the_manager_has_the_account():
+    base = {"I1_NOTICE": ago(40), "I4_SECOND": ago(20), "I4_THIRD": ago(14)}
+    assert not pb.with_manager(F(track="INACTIVE", days_late=40, steps_done=base))
+    assert pb.with_manager(F(track="INACTIVE", days_late=40, steps_done={**base, "I4B_FINAL": ago(5)}))
+    assert pb.with_manager(F(track="INACTIVE", days_late=60, steps_done={"I5_DEMAND": ago(5)}))
+    assert not pb.with_manager(F(days_late=60, steps_done={"I4B_FINAL": ago(5)}))   # active track
+
+
+def test_account_past_a_later_step_never_goes_back_to_a_new_earlier_one():
+    # history from before the final notice step existed: demand letter already done
+    done = {"I1_NOTICE": ago(40), "I2_CALL": ago(30), "I4_SECOND": ago(20), "I5_DEMAND": ago(12)}
+    assert pb.decide(F(track="INACTIVE", days_late=60, steps_done=done), TODAY).step_key == "I6_FINAL_NOTICE"
 
 
 def test_describe_lists_texas():
@@ -235,3 +265,44 @@ def test_autopay_codes_default_and_override(monkeypatch):
     assert [ag.autopay_flag(x) for x in ("ACH", "CARD", "NONE", "UNKNOWN:9", None)] == [True, True, False, None, None]
     monkeypatch.setenv("COLLECTIONS_AUTOPAY_CODES", "A=ACH, B=CARD")
     assert ag.autopay_method("6", ag.autopay_codes()) == "UNKNOWN:6"
+
+
+def test_stop_writing_holds_customer_letters_but_not_calls():
+    d = pb.decide(F(days_late=3, no_written=True), TODAY)
+    assert d.step_key == "A1_REMINDER" and pb.NO_WRITING in d.holds
+    both = pb.decide(F(days_late=3, no_written=True, no_calls=True), TODAY)
+    assert pb.NO_CONTACT in both.holds
+    call = pb.decide(F(days_late=6, no_written=True, steps_done={"A1_REMINDER": ago(4)}), TODAY)
+    assert call.step_key == "A2_CALL" and pb.NO_WRITING not in call.holds
+
+
+# ---- bill paid, only late fees or adjustments left: no disconnect notice ---------
+
+def _dnp_ready(**kw):
+    done = {"A1_REMINDER": ago(10), "A2_CALL": ago(7), "A3_FINAL": ago(3), "A4_BROKER": ago(3)}
+    return F(days_late=12, steps_done=done, **kw)
+
+
+def test_only_adjustments_left_gets_no_dnp_notice():
+    d = pb.decide(_dnp_ready(total_due=85.0, adjustments_due=85.0), TODAY)
+    assert d.step_key == "WATCH_ADJUSTMENTS"
+
+
+def test_unpaid_bill_with_adjustments_still_goes_to_dnp_review():
+    d = pb.decide(_dnp_ready(total_due=585.0, adjustments_due=85.0), TODAY)
+    assert d.step_key == "A5_DNP_REVIEW"
+
+
+def test_new_bill_not_late_yet_is_left_out():
+    # $400 is the new bill, not late; what is late is the $85 fee
+    d = pb.decide(_dnp_ready(total_due=485.0, current_due=400.0, adjustments_due=85.0), TODAY)
+    assert d.step_key == "WATCH_ADJUSTMENTS"
+
+
+def test_no_adjustment_columns_keeps_the_old_rule():
+    assert pb.decide(_dnp_ready(total_due=585.0), TODAY).step_key == "A5_DNP_REVIEW"
+
+
+def test_notice_already_given_then_bill_paid_stops_the_disconnect():
+    f = _dnp_ready(total_due=85.0, adjustments_due=85.0, dnp_notice_sent_on=ago(15))
+    assert pb.decide(f, TODAY).step_key == "WATCH_ADJUSTMENTS"

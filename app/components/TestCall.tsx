@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import TeachRule from "./TeachRule";
 import { Loader2, Mic, PhoneOff, Volume2 } from "lucide-react";
 import api from "../utils/api";
 import { apiErrorMessage } from "../utils/apiError";
@@ -548,6 +549,7 @@ export default function TestCall({ accountId, practiceOnly = false, onEnded }: {
                 ? `Recorded on the account. Next step: ${result.next.step_label}${result.next.due_on ? `, due ${result.next.due_on}` : ""}.`
                 : "Recorded on the account."}
           </p>
+          <TeachRule />
         </div>
       )}
 

@@ -82,6 +82,8 @@ async def _letter(db: AsyncSession, account_id: int, step: pb.Step, f: pb.Facts,
     t = lt.template_for_step(step.key)
     if t is None or t.channel == lt.CALL or t.via_dnp_review:
         return None
+    if f.no_written and t.audience == lt.CUSTOMER:
+        return None   # asked us to stop writing: never drafted or sent automatically
     last = (await db.execute(text(
         "SELECT id, status, edited, template_key, created_at FROM collections_outbox "
         "WHERE account_id = :a AND step_key = :s ORDER BY id DESC LIMIT 1"
