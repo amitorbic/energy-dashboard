@@ -824,7 +824,7 @@ async def agent_rule_retire(rule_id: int, body: RuleRetireRequest, db: AsyncSess
 @router.get("/agent/ai")
 async def agent_ai(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
     """Which AI reads emails and rules, and the models installed in the local AI."""
-    return {**await ai_provider.current(db), "local": await ai_provider.local_models()}
+    return ai_provider.shown(await ai_provider.current(db), await ai_provider.local_models())
 
 
 @router.put("/agent/ai")
@@ -833,7 +833,9 @@ async def agent_ai_set(body: AISettingRequest, db: AsyncSession = Depends(get_db
     if not letters.is_admin(user.get("role")):
         raise HTTPException(status_code=403, detail="Only an admin can change which AI the agent uses.")
     try:
-        return await ai_provider.save(db, body.provider, body.local_model, _actor(user))
+        local = await ai_provider.local_models()
+        provider, model = ai_provider.unshown(body.provider, body.local_model, local["models"])
+        return ai_provider.shown(await ai_provider.save(db, provider, model, _actor(user)), local)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

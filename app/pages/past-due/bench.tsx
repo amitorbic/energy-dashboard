@@ -152,8 +152,8 @@ export default function BenchPage() {
             Made-up customers the agent is tried on, on a demo account. Nothing is saved, drafted or sent, and no voice is
             used. Read what it did; where it falls short, teach a rule, approve it on the Rulebook page, and run it again.
           </p>
-          {group("CALL", "Calls", "Typed calls, thought through by OpenAI with your approved rules: a few seconds each.")}
-          {group("EMAIL", "Emails", "Read by the AI picked on the Rulebook page. With the local model this takes 30 seconds to 2 minutes each.")}
+          {group("CALL", "Calls", "Typed calls, thought through by the cloud AI with your approved rules: a few seconds each.")}
+          {group("EMAIL", "Emails", "Read by the AI picked on the Rulebook page. With the AI on your own server this takes 30 seconds to 2 minutes each.")}
         </>
       )}
     </PastDueLayout>

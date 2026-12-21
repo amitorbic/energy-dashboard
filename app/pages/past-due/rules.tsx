@@ -37,10 +37,8 @@ interface Setting {
   rule_id: number | null;
 }
 interface AI {
-  provider: "LOCAL" | "OPENAI";
+  provider: "SERVER" | "CLOUD";
   local_model: string;
-  openai_model: string;
-  model: string;
   local?: { running: boolean; models: string[] };
 }
 interface Data {
@@ -106,28 +104,28 @@ function AIPanel({ isAdmin }: { isAdmin: boolean }) {
     <Panel
       title="Which AI reads emails and rules"
       tour="rules-ai"
-      note="Local: a model on your own server; nothing leaves it. OpenAI: faster and stronger, but the text goes to OpenAI. Live phone calls always use OpenAI for now."
+      note="Own server: the AI runs on your server; nothing leaves it. Cloud: faster and stronger, but the text goes to an outside AI service. Live phone calls always use the cloud AI for now."
     >
       {error && <ErrorBox msg={error} />}
       {!ai && !error && <Loading />}
       {ai && (
         <div className="text-xs space-y-2 max-w-3xl">
           <div className="flex flex-wrap gap-4">
-            {(["LOCAL", "OPENAI"] as const).map((p) => (
+            {(["SERVER", "CLOUD"] as const).map((p) => (
               <label key={p} className="flex items-center gap-1.5">
                 <input
                   type="radio"
                   name="ai"
                   checked={ai.provider === p}
                   disabled={!isAdmin || busy}
-                  onChange={() => save(p, p === "LOCAL" ? ai.local_model : undefined)}
+                  onChange={() => save(p, p === "SERVER" ? ai.local_model || undefined : undefined)}
                 />
-                {p === "LOCAL" ? `Local model (${ai.local_model})` : `OpenAI (${ai.openai_model})`}
+                {p === "SERVER" ? `AI on your own server${ai.local_model ? ` (${ai.local_model})` : ""}` : "Cloud AI"}
               </label>
             ))}
           </div>
           <p style={muted}>
-            Local AI:{" "}
+            AI on your own server:{" "}
             {ai.local?.running ? (
               <>
                 running · installed:{" "}
@@ -135,12 +133,12 @@ function AIPanel({ isAdmin }: { isAdmin: boolean }) {
                   <select
                     value={ai.local_model}
                     disabled={!isAdmin || busy}
-                    onChange={(e) => save(ai.provider, e.target.value)}
+                    onChange={(e) => e.target.value && save(ai.provider, e.target.value)}
                     className="rounded-[var(--r-md)] border px-1 py-0.5"
                     style={fieldStyle}
                     aria-label="Local model"
                   >
-                    {!ai.local.models.includes(ai.local_model) && <option value={ai.local_model}>{ai.local_model} (not installed)</option>}
+                    {!ai.local.models.includes(ai.local_model) && <option value="">chosen model not installed</option>}
                     {ai.local.models.map((m) => (
                       <option key={m} value={m}>{m}</option>
                     ))}

@@ -62,7 +62,7 @@ class CallProviderError(Exception):
 
 
 def voice_name() -> str:
-    return "CARTESIA" if cartesia.is_configured() else "OPENAI"
+    return "PREMIUM" if cartesia.is_configured() else "STANDARD"   # the page never sees which company speaks
 
 
 def _saved_sound(words: str, lang: str, use_cartesia: bool, agent: str = cartesia.DEFAULT_AGENT) -> Path:

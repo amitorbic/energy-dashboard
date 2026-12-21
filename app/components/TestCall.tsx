@@ -22,7 +22,7 @@ interface Answer {
   heard?: string;
   reply: string | null;
   ended: boolean;
-  voice?: "CARTESIA" | "OPENAI";
+  voice?: "PREMIUM" | "STANDARD";
   language?: string;
   in_contact_hours?: boolean;
   result?: Result | null;
@@ -179,7 +179,7 @@ export default function TestCall({ accountId, practiceOnly = false, onEnded }: {
   const [useMic, setUseMic] = useState(true);
   const [record, setRecord] = useState(!practiceOnly);
   const [typed, setTyped] = useState("");
-  const [voice, setVoice] = useState<Voice>("practice"); // Cartesia only when chosen: its credits are limited
+  const [voice, setVoice] = useState<Voice>("practice"); // a premium voice only when chosen: its credits are limited
   const [noKey, setNoKey] = useState(false);
   const [offHours, setOffHours] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -225,7 +225,7 @@ export default function TestCall({ accountId, practiceOnly = false, onEnded }: {
 
   const play = useCallback(
     async (a: Answer) => {
-      if (a.voice) setNoKey(a.voice === "OPENAI");
+      if (a.voice) setNoKey(a.voice === "STANDARD");
       if (a.reply) setLines((l) => [...l, { who: "agent", text: a.reply as string }]);
       const after = () => {
         if (!alive.current) return;
@@ -499,9 +499,9 @@ export default function TestCall({ accountId, practiceOnly = false, onEnded }: {
     <div className="rounded-[var(--r-lg)] border px-4 py-3 text-xs space-y-3" style={{ borderColor: "var(--ct-border-default)", color: "var(--ct-text-primary)" }}>
       <p style={{ color: "var(--ct-text-muted)" }}>
         <b style={{ color: "var(--ct-text-primary)" }}>Test call.</b> You play the customer; no phone is dialed. What you
-        say goes to OpenAI{voice.startsWith("cartesia") ? " and the reply to Cartesia" : ""}, so use made-up details only. She
+        say goes to an outside AI service{voice.startsWith("cartesia") ? " and the reply to an outside voice service" : ""}, so use made-up details only. She
         speaks English and Spanish.
-        {voice.startsWith("cartesia") && noKey && " No Cartesia key is set on the server, so the practice voice speaks."}
+        {voice.startsWith("cartesia") && noKey && " No premium voice is set up on the server, so the practice voice speaks."}
       </p>
 
       {offHours && inCall && (
@@ -574,9 +574,9 @@ export default function TestCall({ accountId, practiceOnly = false, onEnded }: {
               className="rounded-[var(--r-md)] border px-2 py-1"
               style={{ borderColor: "var(--ct-border-default)", background: "var(--ct-surface)" }}
             >
-              <option value="practice">Practice (no Cartesia credits)</option>
-              <option value="cartesia">Siya, Indian English (uses Cartesia credits)</option>
-              <option value="cartesia-us">Iris, American (uses Cartesia credits)</option>
+              <option value="practice">Practice voice (free)</option>
+              <option value="cartesia">Female voice 1, Indian English (uses voice credits)</option>
+              <option value="cartesia-us">Female voice 2, American (uses voice credits)</option>
               <option value="off">Off, text only</option>
             </select>
           </label>

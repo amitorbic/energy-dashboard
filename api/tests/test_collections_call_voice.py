@@ -1,3 +1,4 @@
+import pytest
 """Which voice speaks a test call, and the name the agent gives."""
 import os
 
@@ -88,3 +89,22 @@ def test_no_way_to_pay_is_added_after_a_promise_a_handoff_or_before_the_person_i
     assert cc.with_way_to_pay("Goodbye.", _facts(), {**st, "promise": {"date": "2026-12-24"}}) == "Goodbye."
     assert cc.with_way_to_pay("Goodbye.", _facts(), {**st, "handoff": {"kind": "STOP_CALLS"}}) == "Goodbye."
     assert cc.with_way_to_pay("Goodbye.", _facts(), cc.new_state()) == "Goodbye."
+
+
+def test_the_ai_setting_shows_numbered_models_not_their_names():
+    from utils import ai_provider as ap
+    installed = ["alpha:7b", "beta:3b"]
+    out = ap.shown({"provider": ap.LOCAL, "local_model": "beta:3b"}, {"running": True, "models": installed})
+    assert out == {"provider": "SERVER", "local_model": "Model 2", "local": {"running": True, "models": ["Model 1", "Model 2"]}}
+    assert ap.shown({"provider": ap.OPENAI, "local_model": "gone"}, {"models": []})["provider"] == "CLOUD"
+    assert "alpha" not in str(ap.shown({"provider": ap.LOCAL, "local_model": "x"}, {"models": installed}))
+    assert ap.unshown("server", "Model 2", installed) == (ap.LOCAL, "beta:3b")
+    assert ap.unshown("CLOUD", None, installed) == (ap.OPENAI, None)
+    for bad in (("OPENAI", None), ("SERVER", "Model 3"), ("SERVER", "alpha:7b")):
+        with pytest.raises(ValueError):
+            ap.unshown(*bad, installed)
+
+
+def test_the_page_is_told_premium_or_standard_voice_never_the_company():
+    from controllers import collections_calls as calls
+    assert calls.voice_name() in ("PREMIUM", "STANDARD")

@@ -75,6 +75,31 @@ async def save(db: AsyncSession, provider: str, local_model: Optional[str], who:
     return await current(db)
 
 
+# what the page sees: no model or company names. SERVER = the AI on the company's own server, CLOUD = the outside one
+SHOWN = {LOCAL: "SERVER", OPENAI: "CLOUD"}
+
+
+def shown(cur: dict, local: dict) -> dict:
+    """The setting with models numbered instead of named."""
+    models = local.get("models", [])
+    return {"provider": SHOWN[cur["provider"]],
+            "local_model": f"Model {models.index(cur['local_model']) + 1}" if cur["local_model"] in models else "",
+            "local": {"running": local.get("running", False), "models": [f"Model {i + 1}" for i in range(len(models))]}}
+
+
+def unshown(provider: str, label: Optional[str], installed: list[str]) -> tuple[str, Optional[str]]:
+    """The page's choice back to the real provider and model name."""
+    real = {v: k for k, v in SHOWN.items()}.get((provider or "").strip().upper())
+    if not real:
+        raise ValueError("Pick the AI on your own server or the cloud AI")
+    if not label:
+        return real, None
+    m = re.fullmatch(r"Model (\d+)", label.strip())
+    if not m or not 1 <= int(m.group(1)) <= len(installed):
+        raise ValueError("That model is not installed")
+    return real, installed[int(m.group(1)) - 1]
+
+
 async def local_models() -> dict:
     """Models installed in the local Ollama, or why it cannot be reached."""
     try:

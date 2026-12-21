@@ -137,7 +137,7 @@ export default function RepliesPage() {
           <Panel
             title="Try a customer email"
             tour="reply-try"
-            note="Demo accounts only: the text goes to the AI picked on the Rulebook page (a local model or OpenAI), so use made-up emails. The result is saved on the account and the answer waits in the Outbox. Nothing is emailed."
+            note="Demo accounts only: the text goes to the AI picked on the Rulebook page (on your own server or in the cloud), so use made-up emails. The result is saved on the account and the answer waits in the Outbox. Nothing is emailed."
           >
             <div className="space-y-2 text-xs max-w-3xl">
               <select

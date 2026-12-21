@@ -2,10 +2,13 @@
 
 Needs CARTESIA_API_KEY in api/.env. CARTESIA_VOICE_ID (Siya), CARTESIA_VOICE_ID_ES (Spanish) and CARTESIA_MODEL are optional.
 """
+import logging
 import os
 from typing import AsyncIterator
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 URL = "https://api.cartesia.ai/tts/bytes"
 VERSION = "2026-08-14"
@@ -53,6 +56,7 @@ async def stream(text: str, language: str = "en", agent: str = DEFAULT_AGENT) ->
     ) as r:
         if r.status_code != 200:
             # the body explains the problem and never contains the key
-            raise RuntimeError(f"Cartesia answered {r.status_code}: {(await r.aread()).decode('utf-8', 'replace')[:200]}")
+            logger.error("Voice service answered %s: %s", r.status_code, (await r.aread()).decode("utf-8", "replace")[:200])
+            raise RuntimeError(f"The voice service answered {r.status_code}. Try again or pick the practice voice.")
         async for chunk in r.aiter_bytes():
             yield chunk
