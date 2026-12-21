@@ -42,3 +42,49 @@ def test_starting_a_call_reaches_the_account_with_either_voice():
     assert "speaker" in params and "agent" not in params
     assert "agent" not in inspect.signature(calls._facts).parameters
     assert hasattr(calls.agent, "_gather")
+
+
+def test_words_in_another_script_are_read_again():
+    assert calls._other_script("سیریز شو میں دل")
+    assert calls._other_script("मैं भुगतान")
+    assert not calls._other_script("No, I don't want to pay.")
+    assert not calls._other_script("Sí, señor, pagaré el miércoles")
+
+
+def test_a_refusal_is_asked_about_before_the_goodbye():
+    from utils import collections_call as cc
+    from datetime import date
+    f = cc.CallFacts(company="Demo Co", customer_name="Pat", residential=True, total_due=100.0, days_late=9,
+                     track="ACTIVE", today=date(2026, 12, 21), dnp_date=None, bounced=False, autopay=False,
+                     service_address="", pay_website="demo.test", pay_phone="", pay_address="")
+    st = {**cc.new_state(), "verified": True}
+    out = cc.system_prompt(f, st)
+    assert "If they refuse to pay, do not end the call yet" in out
+    assert "one way to pay before your goodbye" in out
+
+
+def _facts(**kw):
+    from utils import collections_call as cc
+    from datetime import date
+    base = dict(company="Demo Co", customer_name="Pat", residential=True, total_due=100.0, days_late=9,
+                track="ACTIVE", today=date(2026, 12, 21), dnp_date=None, bounced=False, autopay=False,
+                service_address="", pay_website="demo.test", pay_phone="1-800-555-0100", pay_address="")
+    return cc.CallFacts(**{**base, **kw})
+
+
+def test_a_goodbye_with_nothing_agreed_says_how_to_pay():
+    from utils import collections_call as cc
+    st = {**cc.new_state(), "verified": True}
+    assert cc.with_way_to_pay("Goodbye.", _facts(), st) == "You can pay online at demo.test. Goodbye."
+    assert cc.with_way_to_pay("Pay at demo.test. Bye.", _facts(), st) == "Pay at demo.test. Bye."
+    assert cc.with_way_to_pay("Goodbye.", _facts(pay_website=""), st).startswith("You can pay by phone")
+    es = {**st, "lang": "es"}
+    assert cc.with_way_to_pay("Adiós.", _facts(), es).startswith("Puede pagar en línea")
+
+
+def test_no_way_to_pay_is_added_after_a_promise_a_handoff_or_before_the_person_is_confirmed():
+    from utils import collections_call as cc
+    st = {**cc.new_state(), "verified": True}
+    assert cc.with_way_to_pay("Goodbye.", _facts(), {**st, "promise": {"date": "2026-12-24"}}) == "Goodbye."
+    assert cc.with_way_to_pay("Goodbye.", _facts(), {**st, "handoff": {"kind": "STOP_CALLS"}}) == "Goodbye."
+    assert cc.with_way_to_pay("Goodbye.", _facts(), cc.new_state()) == "Goodbye."

@@ -16,7 +16,7 @@ async def warm_up() -> None:
 
 
 async def transcribe(audio_bytes: bytes, filename: str, model: str = "gpt-4o-transcribe",
-                     language: Optional[str] = "en") -> str:
+                     language: Optional[str] = "en", prompt: Optional[str] = None) -> str:
     """Speech-to-text. Returns "" (not an exception) when no speech is detected.
     language=None lets the model find out which language is spoken.
 
@@ -30,5 +30,6 @@ async def transcribe(audio_bytes: bytes, filename: str, model: str = "gpt-4o-tra
         model=model,
         file=audio_file,
         **({"language": language} if language else {}),
+        **({"prompt": prompt} if prompt else {}),
     )
     return (result.text or "").strip()

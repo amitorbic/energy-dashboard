@@ -55,6 +55,9 @@ export function Transcript({ lines }: { lines: Line[] }) {
 
 const SPEECH = 0.03; // loudness (0-1) that counts as speaking
 const QUIET = 0.02;
+// background noise raises both: speech must be this many times louder than the room, and the room counts as quiet
+const OVER_ROOM = 2.5;
+const ROOM_QUIET = 1.6;
 const READ_MS = 150; // a pause this long: start reading what was said, while still listening
 const PAUSE_MS = 900; // a pause this long ends the turn. Shorter cuts people off in the middle of a sentence
 const MAX_MS = 30_000;
@@ -308,7 +311,9 @@ export default function TestCall({ accountId, practiceOnly = false, onEnded }: {
     const id = call.current;
     try {
       if (!stream.current) {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const s = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        });
         if (!alive.current || call.current !== id || !mic.current) return s.getTracks().forEach((t) => t.stop());
         stream.current = s;
       }
@@ -379,20 +384,25 @@ export default function TestCall({ accountId, practiceOnly = false, onEnded }: {
         parts = parts.slice(1);
       }
     };
+    let room = 0; // starts as silence and rises with the background
     const timer = setInterval(() => {
       meter.getByteTimeDomainData(data);
       let sum = 0;
       for (const b of data) sum += ((b - 128) / 128) ** 2;
       const loud = Math.sqrt(sum / data.length);
+      // the room's own level, learned while nobody speaks: a TV or a fan must not keep the turn open
+      if (loud < Math.max(SPEECH, room * OVER_ROOM)) room = room * 0.97 + loud * 0.03;
+      const speechAt = Math.max(SPEECH, room * OVER_ROOM);
+      const quietAt = Math.max(QUIET, room * ROOM_QUIET);
       const over = Date.now() - began > MAX_MS;
-      if (loud > SPEECH && !(over && reading)) {
+      if (loud > speechAt && !(over && reading)) {
         // speaking, or going on after a short pause: read it all again at the next one
         spoke = true;
         quietSince = 0;
         words = null;
         reading?.abort();
         reading = null;
-      } else if (loud < QUIET && spoke && !quietSince) quietSince = Date.now();
+      } else if (loud < quietAt && spoke && !quietSince) quietSince = Date.now();
       const quiet = quietSince ? Date.now() - quietSince : 0;
 
       if (over && !spoke) {

@@ -309,6 +309,9 @@ _AFTER = (
     "- If they ask about immigration or deportation, say exactly 'No, this has nothing to do with immigration.' or in "
     "Spanish 'No, esto no tiene nada que ver con inmigración.', then go on.\n"
     "- You cannot transfer a call or put anyone on hold. A colleague calls back later.\n"
+    "- If they refuse to pay, do not end the call yet. Ask once, kindly, what is stopping them: a question about the "
+    "bill, money being short, or something else. Act on the answer with the rules here. If they still will not pay, "
+    "tell them one way to pay before your goodbye.\n"
     "- If they ask you to stop calling, your goodbye confirms that we will not call again.\n"
     "- If they want a person, mention a lawyer, an attorney or bankruptcy, ask you to stop calling, or mention medical "
     "equipment or a serious hardship, call hand_to_person at once and do not ask for payment again.\n"
@@ -409,7 +412,9 @@ def tools(state: dict) -> list[dict]:
         _tool("note_billing_question", "They question the charges or usage. Goes to Operations.",
               {"question": _NOTE}, ["question"]),
         _HAND, _SWITCH,
-        _tool("end_call", "Everything is settled or they want to stop. Hangs up.", {"goodbye": _GOODBYE}, ["goodbye"]),
+        _tool("end_call", "Everything is settled or they want to stop. Hangs up.",
+              {"goodbye": {**_GOODBYE, "description": "Your last words, spoken before hanging up. If no payment or date "
+                           "was agreed, first say one way to pay, then goodbye."}}, ["goodbye"]),
     ]
 
 
@@ -642,6 +647,23 @@ def check_reply(reply: str, f: CallFacts, state: dict, customer_words: list[str]
             if _num(a or b) not in ok:
                 return f"${a or b} is not an amount you were given. Use only the exact amounts in the facts."
     return None
+
+
+def with_way_to_pay(goodbye: str, f: CallFacts, state: dict) -> str:
+    """A goodbye after a call where nothing was agreed always says one way to pay. Not after a handoff."""
+    if not state["verified"] or state["promise"] or state["paid"] or state["handoff"]:
+        return goodbye
+    for way in (f.pay_website, f.pay_phone):
+        if way and way.lower() in goodbye.lower():
+            return goodbye
+    es = state["lang"] == "es"
+    if f.pay_website:
+        way = f"Puede pagar en línea en {f.pay_website}." if es else f"You can pay online at {f.pay_website}."
+    elif f.pay_phone:
+        way = f"Puede pagar por teléfono al {f.pay_phone}." if es else f"You can pay by phone at {f.pay_phone}."
+    else:
+        return goodbye
+    return f"{way} {goodbye}"
 
 
 # Said when no checked answer was found, and the goodbye to someone who speaks another language.

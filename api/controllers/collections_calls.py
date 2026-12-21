@@ -257,15 +257,31 @@ def _clean(words: Optional[str]) -> str:
     return _LONG_NUMBER.sub("[number removed]", " ".join((words or "").split()))[:MAX_WORDS]
 
 
+# the customer is close to the microphone; a TV or people talking in the room are not the call
+HEAR_HINT = ("A phone call with a customer about an electricity bill, in English or Spanish. Write only what the "
+             "main speaker near the microphone says; leave out background voices, TV and noise.")
+
+
+def _other_script(words: str) -> bool:
+    """Letters that cannot be English or Spanish (Urdu, Hindi, Chinese...): usually noise or an accent misheard."""
+    return any(ch.isalpha() and ord(ch) > 0x24F for ch in words)
+
+
 async def hear(db: AsyncSession, call_id: int, audio: bytes, filename: str) -> dict:
     """What the customer said so far, as text. Changes nothing: they may only be pausing and go on."""
-    status = (await db.execute(text("SELECT status FROM collections_calls WHERE id = :i"), {"i": call_id})).scalar()
-    if status is None:
+    row = (await db.execute(text("SELECT status, state FROM collections_calls WHERE id = :i"), {"i": call_id})).first()
+    if row is None:
         raise CollectionsNotFound(f"Call {call_id} not found")
-    if status != "ACTIVE":
+    if row.status != "ACTIVE":
         raise CollectionsConflict("This call has ended.")
     try:
-        return {"words": _clean(await stt.transcribe(audio, filename, HEAR_MODEL, language=None))}
+        # the language is found each time, so a caller can switch to Spanish; one heard in another script is
+        # read again in the call's language
+        words = await stt.transcribe(audio, filename, HEAR_MODEL, language=None, prompt=HEAR_HINT)
+        if _other_script(words):
+            words = await stt.transcribe(audio, filename, HEAR_MODEL, language=json.loads(row.state).get("lang", "en"),
+                                         prompt=HEAR_HINT)
+        return {"words": _clean(words)}
     except Exception as e:
         logger.error("Call speech-to-text failed: %s", e)
         raise CallProviderError("The speech could not be read. Say it again.") from e
@@ -336,7 +352,7 @@ async def _think(f: cc.CallFacts, state: dict, messages: list[dict]) -> str:
                 out = cc.run_tool(t.function.name, args if isinstance(args, dict) else {}, state, f)
                 if out.goodbye:
                     bad = cc.check_reply(out.goodbye, f, state, said)
-                    return cc.FALLBACK[state["lang"]]["bye"] if bad else out.goodbye
+                    return cc.with_way_to_pay(cc.FALLBACK[state["lang"]]["bye"] if bad else out.goodbye, f, state)
                 work.append({"role": "tool", "tool_call_id": t.id, "content": out.tell_ai})
             # what comes next is fixed in the two most common cases, so do not make them wait for the AI again
             used = [t.function.name for t in m.tool_calls if t.function.name != "switch_language"]
@@ -351,7 +367,7 @@ async def _think(f: cc.CallFacts, state: dict, messages: list[dict]) -> str:
             # it said goodbye without hanging up: same checks as end_call
             out = cc.run_tool("end_call", {"reason": "FINISHED", "goodbye": reply}, state, f)
             if out.goodbye:
-                return reply
+                return cc.with_way_to_pay(reply, f, state)
             work += [{"role": "assistant", "content": reply},
                      {"role": "system", "content": f"That was not spoken to the customer. {out.tell_ai}"}]
             continue
