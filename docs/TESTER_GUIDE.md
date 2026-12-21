@@ -19,7 +19,8 @@ and Cartesia) and is saved so we can review it.
 2. Log in with your email address and the one-time password, then choose your own.
 3. Allow the microphone when the browser asks. Headphones help. You can also type.
 
-You will be logged out after 12 hours. Forgot your password? Ask the person who
+You will be logged out after 12 hours. Your login works until the date you were
+given, then stops; ask for more time if you need it. Forgot your password? Ask the person who
 invited you.
 
 **Pick accounts nobody else is using.** A second call on the same account ends the first.

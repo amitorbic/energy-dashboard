@@ -107,6 +107,17 @@ def test_tester_login_in_the_database():
                 with pytest.raises(SystemExit):
                     await create_tester.add(db, "someone else", mail)
                 assert await create_tester.reset(db, mail) != pw
+                uid = (await db.execute(text("SELECT uid FROM users WHERE email=:e"), {"e": mail})).scalar()
+                ended = text("SELECT access_until < CURDATE() + INTERVAL 14 DAY, access_until >= CURDATE() "
+                             "FROM users WHERE uid=:u")
+                assert tuple((await db.execute(ended, {"u": uid})).one()) == (0, 1)   # 14 days by default
+                await create_tester.extend(db, mail, 3)
+                await db.execute(text("UPDATE users SET access_until = CURDATE() - INTERVAL 1 DAY WHERE uid=:u"),
+                                 {"u": uid})
+                gone = text("SELECT access_until IS NOT NULL AND access_until < CURDATE() FROM users WHERE uid=:u")
+                assert (await db.execute(gone, {"u": uid})).scalar() == 1     # what closed_reason checks
+                with pytest.raises(SystemExit):
+                    await create_tester.extend(db, mail, 0)
                 assert await ta.limit_reached(db, "call", name) is None
                 assert await ta.limit_reached(db, "reply", name) is None
                 await create_tester.remove(db, mail)

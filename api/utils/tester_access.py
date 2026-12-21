@@ -48,10 +48,13 @@ async def closed_reason(user_id) -> Optional[str]:
     from utils.database import _tenant_factory
 
     async with _tenant_factory() as db:
-        active = (await db.execute(text("SELECT 1 FROM users WHERE uid = :u AND role = :r LIMIT 1"),
+        active = (await db.execute(text("SELECT access_until IS NOT NULL AND access_until < CURDATE() AS ended "
+                                        "FROM users WHERE uid = :u AND role = :r LIMIT 1"),
                                    {"u": user_id, "r": int(TESTER_ROLE)})).first()
         if active is None:
             return "This tester login has been closed."
+        if active.ended:
+            return "This tester login has ended. Ask the person who invited you."
         real = (await db.execute(text(
             "SELECT 1 FROM collections_accounts "
             "WHERE account_number IS NULL OR account_number NOT LIKE 'DEMO-%' "

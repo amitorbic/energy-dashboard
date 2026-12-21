@@ -1,3 +1,4 @@
+import os
 import asyncio
 import sys
 
@@ -31,7 +32,10 @@ _operations = [Depends(require_module("operations"))]
 _portfolio = [Depends(require_module("portfolio"))]
 _audit = [Depends(require_module("audit"))]
 
-app = FastAPI(title="ORBIC API", version="1.0.0")
+# the API map (/docs, /redoc, /openapi.json) lists every address: off unless API_DOCS=on (local development)
+_docs = os.getenv("API_DOCS", "").strip().lower() in ("1", "on", "true", "yes")
+app = FastAPI(title="ORBIC API", version="1.0.0", docs_url="/docs" if _docs else None,
+              redoc_url="/redoc" if _docs else None, openapi_url="/openapi.json" if _docs else None)
 
 app.add_middleware(
     CORSMiddleware,

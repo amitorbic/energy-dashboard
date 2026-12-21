@@ -81,6 +81,7 @@ The other migrations listed as pending in `DB_MIGRATIONS.md` are not needed for 
 | `COLLECTIONS_COMPANY_NAME`, `_PHONE`, `_TOLL_FREE`, `_EMAIL`, `_WEBSITE`, `_PAY_ADDRESS`, `_LEGAL_ADDRESS` | Yes | Printed in the letters. Copy the test values from your PC's `.env`; a letter with a missing value cannot be released. If the name or website is missing, the portal's own (`TENANT_DISPLAY_NAME`, `TENANT_WEBSITE`) is used. |
 | `COLLECTIONS_CALLS_PER_DAY` | Optional | `30,100` = 30 calls for each person, 100 for everyone, in 24 hours |
 | `COLLECTIONS_REPLIES_PER_DAY` | Optional | `50,200`, same idea |
+| `API_DOCS` | **Leave it out** | `on` opens the API map (`/docs`, `/openapi.json`), which lists every address of the API. For your own PC only; on the server it stays off. |
 
 Also set a monthly spending limit in the OpenAI and Cartesia accounts. That is
 the only hard stop on cost.
@@ -128,13 +129,16 @@ pm2 save
 One login for each person, so the limits and their results stay separate.
 
 ```bash
-python3 -m scripts.create_tester add "Their Name" them@company.com
-python3 -m scripts.create_tester list
+python3 -m scripts.create_tester add "Their Name" them@company.com             # works for 14 days
+python3 -m scripts.create_tester add "Their Name" them@company.com --days 7    # 1 to 90 days
+python3 -m scripts.create_tester list                                          # with each end date
+python3 -m scripts.create_tester extend them@company.com --days 14             # more days, from today
 python3 -m scripts.create_tester reset them@company.com    # forgot the password
 python3 -m scripts.create_tester remove them@company.com   # stops working at once
 ```
 
-The password is shown once. Send it to the tester yourself; they choose their
+A login works through its last day and then stops by itself; the tester is told it
+has ended. The password is shown once. Send it to the tester yourself; they choose their
 own at the first login. Send them `docs/TESTER_GUIDE.md` too.
 
 ## 9. Check before you send the logins
@@ -146,10 +150,12 @@ Create a tester for yourself, then:
 - [ ] One test call on your phone or laptop: pick the voice "Siya"; you hear her and she hears you.
 - [ ] One pasted reply is read and a letter appears in the Outbox.
 - [ ] Your own admin login still opens everything, including the chat assistant.
+- [ ] `https://<your-site>/api/docs` and `/api/openapi.json` show "Not Found".
 
 ## Updating a server that already has the tester version
 
-For the 2026-12-21 update (practice page, Rulebook, 2020 inactive timeline, letter wording).
+For the 2026-12-21 update (practice page, Rulebook, 2020 inactive timeline, letter wording,
+American voice, background noise, no model names, tester end dates, API map off).
 
 ```bash
 ssh <your-vps-alias>
@@ -161,6 +167,8 @@ git fetch origin && git merge --ff-only origin/master
 mysql -u <db_user> -p energyapp < api/migrations/073_replies_stop_emails.sql
 mysql -u <db_user> -p energyapp < api/migrations/074_ar_snapshot_adjustments.sql
 mysql -u <db_user> -p energyapp < api/migrations/075_collections_rulebook.sql
+mysql -u <db_user> -p energyapp < api/migrations/076_tester_access_until.sql
+grep -n "^API_DOCS" api/.env    # must print nothing
 cd app && npm ci && npm run build && cd ..
 pm2 restart energyapp-api energyapp-frontend
 pm2 logs energyapp-api --lines 30 --nostream
@@ -170,7 +178,8 @@ cd api && python3 -m scripts.load_collections_demo --server
 If a migration shows an error, stop there. The last line of the demo load should end
 `0 on an unexpected step.` The Rulebook starts empty on the server: the rules taught on a
 PC stay in that PC's database. Without a local model on the server, the Rulebook and email
-replies use OpenAI.
+replies use OpenAI. Testers who already exist get 14 days from the day 076 runs; give
+more with `extend`.
 
 ## Every week while testing
 
