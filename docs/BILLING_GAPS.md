@@ -1,0 +1,63 @@
+# Billing — gaps to fill
+
+The list of what the billing engine needs from other modules, and what is
+left in the engine. Written 2026-12-22, while building engine steps 1–3
+(account ledger, cancel/rebill bucket, due days + late fee). The engine itself
+is in `docs/BILLING_ENGINE.md`; migrations 077–083 are local only (see
+`docs/DB_MIGRATIONS.md`).
+
+Rule the engine follows: **bills only pick up what has been posted to the
+account in the period.** Payments, adjustments and fees are made and posted
+elsewhere.
+
+## 1. Payment & adjustment module (not started)
+
+Bills and payments/adjustments post and unpost separately (decided
+2026-12-22). Unposting a bill leaves its payments, adjustments and late fees
+posted.
+
+| # | Gap | What exists today |
+|---|-----|-------------------|
+| P1 | **Unpost → change → post again** for a payment or adjustment. | A posted ledger row can't be changed. It can only be corrected by a new row (`correct_entry`). Pending rows can be edited or voided. |
+| P2 | **Daily payment posting by cron**, the same way bills are posted. | Payments are copied into the ledger (`sync_payments`) only when a bill is posted or the late-fee run runs. |
+| P3 | **Payment statuses REVERSED and UNDER_REVIEW**: what should each one do to the account? | Both are left out of the ledger and only counted. |
+| P4 | **Master account payments**: how one payment of the master total is split across the sub meters. | Nothing splits it. Each meter has its own ledger. |
+| P5 | **Bank payment and bounce files**: the format and how they are loaded. | You still need to find a way to share them. |
+| P6 | **Phone payments** (iSigma used to take these). | None. |
+| P7 | **One-time fees**: returned payment, disconnect and reconnect, and fees a REP creates themself (a fee catalog). | None. Recurring per-contract charges exist (`addon_charge_types`). |
+| P8 | **Credits** from users, agents and bank files. | `add_adjustment` (manual) exists. No bank-file loader, and no agent path. |
+| P9 | **Cancel/rebill items sent "to adjustment"** need to become adjustments. | The bucket stores the old and new 810 charge totals, and shows `adjustment_amount` = new − old (iSigma's "Posted Amount"). 867 usage items carry kWh only, with no dollar amount: how should a usage change be priced? |
+| P10 | **Late fees owned here**: waive, unpost or change a late fee. | The daily run (`run_billing_daily.py`) creates the fees as `late_fee` ledger rows. Nothing can waive one. |
+| P11 | **Map the iSigma adjustment file** fields into the ledger. The fields include a manual-or-system code (1000 = manual, 0 = system) and the log fields. | The ledger has `entry_source` manual/system, `entered_by` and `modified_by`. The mapping is not done. |
+| P12 | **Tax on adjustments**: when does an adjustment carry tax? | The ledger has a `tax_amount` column. No rule yet. |
+| P13 | **Deposits with interest**: which module owns them, how interest is calculated, and when it is paid or applied. The bill needs a separate deposit section. | A legacy `deposit` table exists (0 rows). There is no interest logic. |
+
+## 2. Enrollment module
+
+| # | Gap | What exists today |
+|---|-----|-------------------|
+| E1 | At enrollment, assign the customer ID and create a default contract and a new contract, whatever the status (active or pending). | This only happens at Mark Active, and the default contract has no `cust_id`. |
+| E2 | Fill each contract's **due days** and **late fee %** at enrollment. | The columns exist (081). Blank means the company default: 16 days / 5%. |
+| E3 | Capture `premise_county` and the `*_tax_exempt` flags for a new customer. | These come from a one-time backfill only (`BILLING_ENGINE.md` §5.1). |
+| E4 | Bundled or non-bundled product on the contract. | Not built. All billing assumes non-bundled (`BILLING_ENGINE.md` §5.2). |
+| E5 | Link each **Sub** contract to its master at enrollment (`contract_renewal.master_customer_id` = the master's customer number). | The master bill finds subs by `master_customer_id` (or `bill_to_id`). In local dev, 0 of the 4,588 Sub contracts have either filled, so no master bill can be built from today's data. |
+
+## 3. Left in the billing engine
+
+| # | Gap | Notes |
+|---|-----|-------|
+| B1 | **Bill PDF**: single and master. | Built locally. Single: `GET /api/billing-engine/invoices/{id}/pdf`. Master: `GET /api/billing-engine/invoices/{master meter invoice id}/master-pdf`, in the old order: summary page with one payment stub, the master's meter bill, a charge summary (one row per meter, then a total), then each sub's bill. It refuses (409) if any sub has no bill with the same bill date. Open: whether sub bills inside a master bill should have their own stubs (the old ones did not). Bill number: the master bill, its summary page and the master meter bill all use the master meter's own bill number, no suffix (user, 2026-12-22); download file name: `customerid_billnumber_M_yyyymmdd.pdf` for a master bill, `customerid_billnumber_yyyymmdd.pdf` for a single bill (user, 2026-12-22). Charge Summary "Other" column = monthly charge, plus any other recurring charges the contract sets (user, 2026-12-22). Due date: a sub on a master gets the master contract's due days; once taken off the master (link cleared) it uses its own. The master bill refuses (409) if a sub bill has another due date (user, 2026-12-22). Late fee % still comes from each meter's own contract (not asked). |
+| B7 | **Wording for the notice on every bill.** | Built like the old bill. The disconnection warning and the PUC complaint text default to the old bill's wording; `TENANT_BILL_DISCONNECT_NOTICE` / `TENANT_BILL_COMPLAINT_NOTICE` replace them. "Manage your account at" uses the tenant website. The donation line (`TENANT_BILL_DONATION_NOTE`) and extra text (`TENANT_BILL_NOTICE`) are blank by default. Open: the PUC address and phones are copied from the old bill and were not checked against puc.texas.gov (the site blocked the check). |
+| B8 | **Utility outage phone numbers.** | Done locally: `tdsp_contacts` (082, collation fix 083) has CenterPoint, Oncor, AEP Texas Central and North, and TNMP, looked up by the 867's DUNS. Sharyland and other utilities are not in it yet; for those, the bill prints the utility name without a phone. |
+| B9 | **"Amount due after the due date"** on the stub. | Worked out as amount due + late fee % × (amount due − late fees already on the account), the same base the late-fee run uses. Is this right? |
+| B10 | **Bill exceptions that hold a bill** (user, 2026-12-22: approve, or revert and fix). | Built locally (`controllers/bill_exceptions.py`). First one: `sub_due_days_differ_from_master`, raised when a bill is made for a sub on a master whose own contract due days differ from the master's (the bill still uses the master's due date). Posting refuses a bill with an open one, and bulk post skips it with the reason. Approve: `POST /api/billing-engine/invoices/{id}/approve-exception` or `/invoices/bulk-approve-exception` (`flag`, optional `note`), logged in `user_log`. Revert clears it; the check runs again when the bill is made again. Screen built on Billing → Invoices: an Exceptions column, an "Open exceptions only" filter, an Approve button per bill, and "Approve Exceptions (N)" for selected bills, with an optional note. Approve buttons show only for admins and draft bills. Checked in the browser on local test bills, which were deleted afterwards. Not yet: a fuller review screen (B3). |
+| B2 | **Mark printed / mailed / emailed**, then email sending and the print batch. | The invoice has `sent_at`. There is no mailed or emailed split. |
+| B3 | **Review screen** for the day's bills: exceptions, mass revert, mass post. | The single and mass actions exist in the API. A full flagged-period queue doesn't (`BILLING_ENGINE.md` §5.6). |
+| B4 | **EDI inbox per REP** (a new REP's files arriving on their own). | Files are uploaded by hand today. |
+| B5 | **Daily billing job on the server** (`ecosystem.billing.config.js`). | Written, but not set up on the VPS. |
+| B6 | What iSigma's Queue Status **`P`** meant (all 83 rows in the 2018 list). | Unknown. Maybe "processed". |
+
+## 4. Before any of this goes live
+
+- Migrations 077 to 083 are on local dev only.
+- Nothing from steps 1–3 is committed.

@@ -22,7 +22,7 @@ interface CorrectionRow {
 // ── helpers ───────────────────────────────────────────────────────────────────
 
 function isUnpostEligible(status: string) {
-  return status === "sent";
+  return status === "posted" || status === "sent";
 }
 
 function fmt2(v: number | null | undefined): string {
@@ -43,12 +43,15 @@ const PAGE_SIZE = 100;
 
 // ── page ──────────────────────────────────────────────────────────────────────
 
-// This page only ever lists invoices in "sent" status and only ever exposes
+// This page only ever lists invoices in "posted" or "sent" status and only ever exposes
 // the single-item Unpost action (with the required-reason / type-to-confirm /
 // cooldown friction built into UnpostConfirmDialog) -- no bulk action here,
 // per the deliberate-friction requirement that unposting stay single-item.
 export default function BillingUnpostPage() {
-  const admin = isAdmin();
+  // Read after mount: the server render has no localStorage, so reading the
+  // role during render made the two renders differ (hydration error).
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => { setAdmin(isAdmin()); }, []);
 
   const [rows, setRows]       = useState<CorrectionRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -75,13 +78,13 @@ export default function BillingUnpostPage() {
     setLoading(true);
     setError("");
     try {
-      const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(off), status: "sent" });
+      const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(off), status: "posted,sent" });
       if (esi)  params.set("esi_id", esi);
       if (bill) params.set("bill_number", bill);
       if (from) params.set("date_from", from);
       if (to)   params.set("date_to", to);
       const res = await api.get(`/admin/billing-corrections?${params}`);
-      // Defensive filter: this page only ever shows Unpost-eligible ("sent") rows.
+      // Defensive filter: this page only ever shows Unpost-eligible (posted / sent) rows.
       setRows((res.data as CorrectionRow[]).filter((r) => isUnpostEligible(r.status)));
     } catch (e: any) {
       setError(e?.response?.data?.detail ?? "Failed to load results.");
@@ -136,10 +139,11 @@ export default function BillingUnpostPage() {
       <div className="mb-5">
         <h2 className="text-base font-semibold text-gray-800">Billing Unpost</h2>
         <p className="text-xs text-gray-400 mt-0.5">
-          Bills currently sent to a customer. Unposting is single-item only and requires a
-          reason, typing the exact invoice number, and a short confirm cooldown — once
-          unposted, use the separate <span className="font-mono">/billing/revert</span> page
-          if the period also needs to be reverted to draft.
+          Posted or sent bills. Admins only, one bill at a time: a reason, typing the exact
+          invoice number, and a short confirm cooldown. Unposting takes the bill&apos;s charge
+          out of the customer&apos;s account as if it was never posted (it is logged). Then
+          revert it on its own on the <span className="font-mono">/billing/revert</span> page
+          (bulk revert skips unposted bills) and it bills again from the EDI.
         </p>
       </div>
 
@@ -239,7 +243,7 @@ export default function BillingUnpostPage() {
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={colCount} className="px-4 py-8 text-center text-sm text-gray-400">No sent bills found.</td>
+                  <td colSpan={colCount} className="px-4 py-8 text-center text-sm text-gray-400">No posted or sent bills found.</td>
                 </tr>
               ) : (
                 rows.map((r) => (

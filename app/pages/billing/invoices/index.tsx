@@ -21,6 +21,7 @@ interface Invoice {
   sent_at: string | null;
   paid_at: string | null;
   created_at: string;
+  exceptions?: string[];
 }
 
 interface ApprovedPeriod {
@@ -42,6 +43,13 @@ interface BulkResult {
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────
+
+// Bill exceptions that hold a bill back from posting until approved
+// (or the bill is reverted and the cause fixed).
+const EXCEPTION_LABELS: Record<string, string> = {
+  sub_due_days_differ_from_master:
+    "Sub meter's own contract due days differ from its master's (billed on the master's due date)",
+};
 
 const STATUS_OPTIONS = [
   { value: "",      label: "All statuses" },
@@ -76,7 +84,10 @@ const PAGE_SIZE = 200;
 
 export default function InvoicesPage() {
   const router = useRouter();
-  const admin = isAdmin();
+  // Read after mount: the server render has no localStorage, so reading the
+  // role during render made the two renders differ (hydration error).
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => { setAdmin(isAdmin()); }, []);
 
   const [rows, setRows]       = useState<Invoice[]>([]);
   const [loading, setLoading] = useState(true);
@@ -87,6 +98,12 @@ export default function InvoicesPage() {
   const [statusFilter, setStatusFilter] = useState("");
   const [esiInput, setEsiInput]         = useState("");
   const [esiFilter, setEsiFilter]       = useState("");
+  const [excOnly, setExcOnly]           = useState(false);
+
+  // approving bill exceptions
+  const [approveBusy, setApproveBusy]       = useState(false);
+  const [approveResults, setApproveResults] = useState<BulkResult[] | null>(null);
+  const [approveError, setApproveError]     = useState("");
 
   const esiRef = useRef<HTMLInputElement>(null);
 
@@ -105,13 +122,14 @@ export default function InvoicesPage() {
   const [bulkGenResults, setBulkGenResults]     = useState<BulkResult[] | null>(null);
   const [bulkGenError, setBulkGenError]         = useState("");
 
-  const fetchInvoices = useCallback(async (off: number, status: string, esi: string) => {
+  const fetchInvoices = useCallback(async (off: number, status: string, esi: string, exc: boolean) => {
     setLoading(true);
     setError("");
     try {
       const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(off) });
       if (status) params.set("status", status);
       if (esi)    params.set("esi_id", esi);
+      if (exc)    params.set("exceptions", "open");
       const res = await api.get(`/billing-engine/invoices?${params}`);
       setRows(res.data);
     } catch (e: any) {
@@ -135,8 +153,8 @@ export default function InvoicesPage() {
   }, []);
 
   useEffect(() => {
-    fetchInvoices(offset, statusFilter, esiFilter);
-  }, [fetchInvoices, offset, statusFilter, esiFilter]);
+    fetchInvoices(offset, statusFilter, esiFilter, excOnly);
+  }, [fetchInvoices, offset, statusFilter, esiFilter, excOnly]);
 
   useEffect(() => {
     fetchApprovedPeriods();
@@ -187,11 +205,41 @@ export default function InvoicesPage() {
       });
       setBulkPostResults(res.data.results);
       setSelectedInvoices(new Set());
-      await fetchInvoices(offset, statusFilter, esiFilter);
+      await fetchInvoices(offset, statusFilter, esiFilter, excOnly);
     } catch (e: any) {
       setBulkPostError(e?.response?.data?.detail ?? "Bulk post failed.");
     } finally {
       setBulkPostBusy(false);
+    }
+  };
+
+  // ── approve bill exceptions (one bill or the selected ones) ──────────────
+  const selectedWithExceptions = rows.filter((r) => selectedInvoices.has(r.id) && (r.exceptions?.length ?? 0) > 0);
+
+  const doApprove = async (ids: number[]) => {
+    const flags = Array.from(new Set(rows.filter((r) => ids.includes(r.id)).flatMap((r) => r.exceptions ?? [])));
+    if (!ids.length || !flags.length) return;
+    const note = window.prompt(
+      `Approve ${flags.length > 1 ? "these exceptions" : "this exception"} on ${ids.length} bill(s)? ` +
+      "The bill(s) can then be posted as they are. Optional note:", "");
+    if (note === null) return;                       // cancelled
+    setApproveBusy(true);
+    setApproveError("");
+    try {
+      const all: BulkResult[] = [];
+      for (const flag of flags) {
+        const target = rows.filter((r) => ids.includes(r.id) && r.exceptions?.includes(flag)).map((r) => r.id);
+        const res = await api.post(`/billing-engine/invoices/bulk-approve-exception`, {
+          invoice_ids: target, flag, note,
+        });
+        all.push(...res.data.results);
+      }
+      setApproveResults(all);
+      await fetchInvoices(offset, statusFilter, esiFilter, excOnly);
+    } catch (e: any) {
+      setApproveError(e?.response?.data?.detail ?? "Approve failed.");
+    } finally {
+      setApproveBusy(false);
     }
   };
 
@@ -229,7 +277,7 @@ export default function InvoicesPage() {
       setBulkGenResults(res.data.results);
       setSelectedPeriods(new Set());
       await fetchApprovedPeriods();
-      await fetchInvoices(offset, statusFilter, esiFilter);
+      await fetchInvoices(offset, statusFilter, esiFilter, excOnly);
     } catch (e: any) {
       setBulkGenError(e?.response?.data?.detail ?? "Bulk generate failed.");
     } finally {
@@ -256,6 +304,15 @@ export default function InvoicesPage() {
               <option key={o.value} value={o.value}>{o.label}</option>
             ))}
           </select>
+
+          <label className="flex items-center gap-1.5 text-xs text-gray-600 px-1">
+            <input
+              type="checkbox"
+              checked={excOnly}
+              onChange={(e) => { setExcOnly(e.target.checked); setOffset(0); }}
+            />
+            Open exceptions only
+          </label>
 
           <div className="flex items-center gap-1">
             <input
@@ -285,7 +342,7 @@ export default function InvoicesPage() {
           </div>
 
           <button
-            onClick={() => fetchInvoices(offset, statusFilter, esiFilter)}
+            onClick={() => fetchInvoices(offset, statusFilter, esiFilter, excOnly)}
             disabled={loading}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs text-gray-500 border border-gray-200 rounded hover:bg-gray-50 disabled:opacity-40 transition-colors"
           >
@@ -313,6 +370,16 @@ export default function InvoicesPage() {
             <button onClick={() => setSelectedInvoices(new Set())} className="text-xs text-gray-500 hover:text-gray-700">
               Clear selection
             </button>
+            {selectedWithExceptions.length > 0 && (
+              <button
+                onClick={() => doApprove(selectedWithExceptions.map((r) => r.id))}
+                disabled={approveBusy}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-amber-500 text-white rounded hover:bg-amber-600 disabled:opacity-40 transition-colors"
+              >
+                {approveBusy && <Spinner />}
+                Approve Exceptions ({selectedWithExceptions.length})
+              </button>
+            )}
             <button
               onClick={doBulkPost}
               disabled={bulkPostBusy}
@@ -322,6 +389,29 @@ export default function InvoicesPage() {
               Post Selected ({selectedInvoices.size})
             </button>
           </div>
+        </div>
+      )}
+
+      {approveError && (
+        <div className="mb-3 px-4 py-3 bg-red-50 border border-red-200 rounded text-sm text-red-600">{approveError}</div>
+      )}
+
+      {approveResults && (
+        <div className="mb-4 px-4 py-3 bg-gray-50 border border-gray-200 rounded text-xs">
+          <div className="flex items-center justify-between mb-1">
+            <p className="font-medium text-gray-700">
+              Approve results: {approveResults.filter((r) => r.success).length} approved,{" "}
+              {approveResults.filter((r) => !r.success).length} skipped
+            </p>
+            <button onClick={() => setApproveResults(null)} className="text-gray-400 hover:text-gray-600">Dismiss</button>
+          </div>
+          <ul className="space-y-0.5">
+            {approveResults.map((r, i) => (
+              <li key={`${r.id}-${i}`} className={r.success ? "text-green-700" : "text-red-600"}>
+                Invoice #{r.id}: {r.success ? "exception approved" : `skipped — ${r.reason}`}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
@@ -372,6 +462,7 @@ export default function InvoicesPage() {
                 <th className="px-3 py-2.5 text-right text-gray-500 font-medium">Tax ($)</th>
                 <th className="px-3 py-2.5 text-right text-gray-500 font-medium">Total ($)</th>
                 <th className="px-3 py-2.5 text-left text-gray-500 font-medium">Status</th>
+                <th className="px-3 py-2.5 text-left text-gray-500 font-medium">Exceptions</th>
                 <th className="px-3 py-2.5 text-left text-gray-500 font-medium whitespace-nowrap">Sent At</th>
                 <th className="px-3 py-2.5 text-left text-gray-500 font-medium whitespace-nowrap">Paid At</th>
               </tr>
@@ -379,11 +470,11 @@ export default function InvoicesPage() {
             <tbody className="divide-y divide-gray-50">
               {loading ? (
                 <tr>
-                  <td colSpan={admin ? 11 : 10} className="px-4 py-8 text-center text-sm text-gray-400">Loading…</td>
+                  <td colSpan={admin ? 12 : 11} className="px-4 py-8 text-center text-sm text-gray-400">Loading…</td>
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={admin ? 11 : 10} className="px-4 py-8 text-center text-sm text-gray-400">No invoices found.</td>
+                  <td colSpan={admin ? 12 : 11} className="px-4 py-8 text-center text-sm text-gray-400">No invoices found.</td>
                 </tr>
               ) : (
                 rows.map((r) => (
@@ -413,6 +504,33 @@ export default function InvoicesPage() {
                       <span className={`inline-flex px-1.5 py-0.5 rounded text-xs font-medium ${STATUS_COLORS[r.status] ?? "bg-gray-100 text-gray-500"}`}>
                         {r.status}
                       </span>
+                    </td>
+                    <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                      {(r.exceptions?.length ?? 0) === 0 ? (
+                        <span className="text-gray-300">—</span>
+                      ) : (
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {r.exceptions!.map((f) => (
+                            <span
+                              key={f}
+                              title={EXCEPTION_LABELS[f] ?? f}
+                              className="inline-flex px-1.5 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200"
+                            >
+                              {f.replace(/_/g, " ")}
+                            </span>
+                          ))}
+                          {admin && r.status === "draft" && (
+                            <button
+                              onClick={() => doApprove([r.id])}
+                              disabled={approveBusy}
+                              className="px-2 py-0.5 text-xs border border-amber-300 text-amber-700 rounded hover:bg-amber-50 disabled:opacity-40"
+                              title="Approve: the bill can then be posted as it is. Otherwise revert it and fix the cause."
+                            >
+                              Approve
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-gray-400 whitespace-nowrap">
                       {r.sent_at ? new Date(r.sent_at).toLocaleString() : "—"}

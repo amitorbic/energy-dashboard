@@ -6,6 +6,10 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from controllers import account_ledger as ledger
+from controllers import late_fee
+from controllers import bill_exceptions
+
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -369,22 +373,38 @@ async def generate_invoice(billing_period_id: int, db: AsyncSession) -> dict:
     today          = date.today()
     invoice_number = await _next_invoice_number(db, today)
 
+    # Balance block (preview while draft; recomputed from the ledger when the
+    # invoice is posted -- see controllers/account_ledger.post_invoice_to_ledger).
+    account_number = await ledger.account_for_esi(db, esi_id, svc_end)
+    await ledger.sync_payments(db, esi_id)
+    fig = await ledger.preview_bill(db, esi_id, account_number, today, total_amount)
+    # Due date: invoice date + the contract's due days (company default 16).
+    terms = await late_fee.contract_terms(db, esi_id, svc_end)
+    due_date = late_fee.due_date_for(today, terms['due_days'])
+    if terms.get('due_days_from_master') and terms['own_due_days'] != terms['due_days']:
+        # Sub on a master: billed on the master's due date, but its own contract
+        # disagrees. Held as an exception: approve it, or revert and fix the contract.
+        await _add_billing_period_flag(db, bp_id, bill_exceptions.SUB_DUE_DAYS)
+
     r = await db.execute(text("""
         INSERT INTO invoices
-          (invoice_number, billing_period_id, esi_id, invoice_date,
+          (invoice_number, billing_period_id, esi_id, account_number, invoice_date, due_date,
            total_amount, supplier_charge, tdsp_total, addon_total,
            taxable_subtotal, non_taxable_subtotal, tax_total,
+           previous_balance, payments_total, adjustments_total, amount_due,
            status)
         VALUES
-          (:inv_no, :bp_id, :esi_id, :inv_date,
+          (:inv_no, :bp_id, :esi_id, :acct, :inv_date, :due_date,
            :total, :supplier, :tdsp, :addon,
            :taxable, :non_taxable, :tax,
+           :prev, :pay, :adj, :due,
            'draft')
     """), {
         'inv_no':      invoice_number,
         'bp_id':       bp_id,
         'esi_id':      esi_id,
         'inv_date':    today,
+        'due_date':    due_date,
         'total':       total_amount,
         'supplier':    supplier_charge,
         'tdsp':        tdsp_total,
@@ -392,6 +412,11 @@ async def generate_invoice(billing_period_id: int, db: AsyncSession) -> dict:
         'taxable':     taxable_subtotal,
         'non_taxable': non_taxable_subtotal,
         'tax':         tax_total,
+        'acct':        account_number,
+        'prev':        fig['previous_balance'],
+        'pay':         fig['payments_total'],
+        'adj':         fig['adjustments_total'],
+        'due':         fig['amount_due'],
     })
     invoice_id = r.lastrowid
 
@@ -408,6 +433,8 @@ async def generate_invoice(billing_period_id: int, db: AsyncSession) -> dict:
         'billing_period_id':    bp_id,
         'esi_id':               esi_id,
         'invoice_date':         today.isoformat(),
+        'due_date':             due_date.isoformat(),
+        'due_days':             terms['due_days'],
         'supplier_charge':      float(supplier_charge),
         'tdsp_total':           float(tdsp_total),
         'addon_total':          float(addon_total),
@@ -415,6 +442,11 @@ async def generate_invoice(billing_period_id: int, db: AsyncSession) -> dict:
         'non_taxable_subtotal': float(non_taxable_subtotal),
         'tax_total':            float(tax_total),
         'total_amount':         float(total_amount),
+        'account_number':       account_number,
+        'previous_balance':     float(fig['previous_balance']),
+        'payments_total':       float(fig['payments_total']),
+        'adjustments_total':    float(fig['adjustments_total']),
+        'amount_due':           float(fig['amount_due']),
         'pre_tax_flag':         tax_total == Decimal('0.00'),
         'note':                 'PRE-TAX: tax_total is 0 — no rates populated yet',
     }
@@ -426,7 +458,9 @@ async def get_invoice(invoice_id: int, db: AsyncSession) -> Optional[dict]:
                invoice_date, due_date, total_amount,
                supplier_charge, tdsp_total, addon_total,
                taxable_subtotal, non_taxable_subtotal, tax_total,
-               status, sent_at, paid_at, created_at
+               status, sent_at, paid_at, created_at,
+               account_number, previous_balance, payments_total,
+               adjustments_total, amount_due
         FROM invoices
         WHERE id = :id
     """), {'id': invoice_id})
@@ -436,7 +470,8 @@ async def get_invoice(invoice_id: int, db: AsyncSession) -> Optional[dict]:
 
     (inv_id, inv_no, bp_id, esi_id, inv_date, due_date, total,
      supplier, tdsp, addon, taxable, non_taxable, tax,
-     status, sent_at, paid_at, created_at) = row
+     status, sent_at, paid_at, created_at,
+     account_number, prev_bal, pay_total, adj_total, amount_due) = row
 
     charges_r = await db.execute(text("""
         SELECT charge_code, description, amount, is_taxable,
@@ -474,6 +509,11 @@ async def get_invoice(invoice_id: int, db: AsyncSession) -> Optional[dict]:
         'taxable_subtotal':     float(taxable),
         'non_taxable_subtotal': float(non_taxable),
         'tax_total':            float(tax),
+        'account_number':       account_number,
+        'previous_balance':     float(prev_bal),
+        'payments_total':       float(pay_total),
+        'adjustments_total':    float(adj_total),
+        'amount_due':           float(amount_due),
         'status':               status,
         'sent_at':              sent_at.isoformat() if sent_at else None,
         'paid_at':              paid_at.isoformat() if paid_at else None,

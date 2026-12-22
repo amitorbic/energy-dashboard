@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from typing import Optional
 
@@ -8,6 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from middleware.auth import require_admin, require_auth
 from utils.database import get_db
 from controllers.billing_engine import recompute_billing_period
+from controllers import account_ledger as ledger
+
+UNPOSTED_FLAG = "unposted"  # set by unpost; bulk revert skips these
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -137,7 +141,8 @@ async def delete_edi_810_line_item(
 
 # ── Part B: revert a billing period back to draft ─────────────────────────────
 
-async def _revert_one(db: AsyncSession, admin: dict, billing_period_id: int) -> dict:
+async def _revert_one(db: AsyncSession, admin: dict, billing_period_id: int,
+                      bulk: bool = False) -> dict:
     """Core revert logic, shared by the single-item and bulk-revert endpoints.
 
     Both HTTPExceptions below (404, 409) are raised before any write
@@ -153,17 +158,26 @@ async def _revert_one(db: AsyncSession, admin: dict, billing_period_id: int) -> 
         raise HTTPException(status_code=404, detail=f"Billing period {billing_period_id} not found")
     _, esi_id, bp_status = bp_row
 
+    if bulk:
+        fl = (await db.execute(text("SELECT flags FROM billing_periods WHERE id = :id"),
+                               {"id": billing_period_id})).scalar()
+        if fl and UNPOSTED_FLAG in json.loads(fl):
+            raise HTTPException(status_code=409, detail=(
+                "This bill was posted and unposted: revert it on its own, not in bulk."))
+
     inv = await db.execute(text(
         "SELECT id, invoice_number, status FROM invoices WHERE billing_period_id = :id"
     ), {"id": billing_period_id})
     inv_row = inv.fetchone()
 
-    if inv_row and inv_row[2] in ("sent", "paid"):
+    # 'posted' too: posting writes the bill into the account ledger, and
+    # deleting the invoice here would leave that ledger row behind.
+    if inv_row and inv_row[2] in ("posted", "sent", "paid"):
         raise HTTPException(
             status_code=409,
             detail=(
                 f"Cannot revert: invoice {inv_row[1]} has already been "
-                f"{inv_row[2]}. Reverting is blocked once an invoice has gone out."
+                f"{inv_row[2]}. Reverting is blocked once an invoice is posted."
             ),
         )
 
@@ -232,7 +246,7 @@ async def bulk_revert_billing_periods(
     for raw_id in raw_ids:
         bp_id = int(raw_id)
         try:
-            r = await _revert_one(db, admin, bp_id)
+            r = await _revert_one(db, admin, bp_id, bulk=True)
             results.append({"id": bp_id, "success": True, "status": r["status"], "invoice_deleted": r["invoice_deleted"]})
         except HTTPException as e:
             results.append({"id": bp_id, "success": False, "reason": e.detail})
@@ -246,7 +260,7 @@ async def bulk_revert_billing_periods(
     }
 
 
-# ── Unpost: admin-only correction path for an already-sent invoice ────────────
+# ── Unpost: admin-only, one posted or sent bill at a time ─────────────────────
 
 @router.post("/invoices/{invoice_id}/unpost")
 async def unpost_invoice(
@@ -256,20 +270,15 @@ async def unpost_invoice(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    The one deliberate backdoor for correcting a 'sent' invoice. Sets the
-    invoice back to 'draft' and its billing_period back to 'invoiced' --
-    the state Revert expects, since Revert gates purely on invoice.status
-    (not billing_period.status). That's what lets the existing revert
-    endpoint apply to this period afterward, completely unmodified.
+    Admin only, one bill at a time (there is no bulk unpost). Takes a
+    posted or sent bill back to draft as if it had never been posted: its
+    charge is removed from the account ledger and what it picked up
+    (payments, adjustments, earlier balance) waits for the next bill. The
+    bill is then reverted on its own (bulk revert skips it) and the EDI
+    bills again through the normal steps. A paid bill is never unposted.
 
-    Deliberately narrower than Revert's own block: only 'sent' is a valid
-    source state. 'paid' is explicitly excluded -- once an invoice is paid,
-    it must never be unpostable through this way.
-
-    Requires a genuine free-text reason (server-side gate, mirrors the
-    frontend's type-to-confirm friction) -- this is a deliberately
-    high-friction correction path, not a routine one, so a blank or
-    placeholder reason is rejected outright.
+    Everything is logged in user_log: the bill, who, the reason, and the
+    ledger entry that was removed.
     """
     reason = str(body.get("reason") or "").strip()
     if len(reason) < 10 or reason.lower().strip(".") in _PLACEHOLDER_REASONS:
@@ -289,29 +298,44 @@ async def unpost_invoice(
         raise HTTPException(status_code=404, detail=f"Invoice {invoice_id} not found")
     invoice_number, status, billing_period_id = row
 
-    if status != "sent":
+    if status not in ("posted", "sent"):
         raise HTTPException(
             status_code=409,
             detail=(
-                f"Cannot unpost: invoice {invoice_number} is '{status}', not 'sent'. "
-                f"Only a sent invoice can be unposted -- paid invoices are never "
-                f"unpostable this way."
+                f"Cannot unpost: invoice {invoice_number} is '{status}'. Only a posted "
+                f"or sent bill can be unposted; a paid bill never can."
             ),
         )
+
+    try:
+        removed = await ledger.unpost_invoice_from_ledger(db, invoice_id)
+    except ledger.LedgerError as e:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=str(e))
 
     await db.execute(text(
         "UPDATE invoices SET status = 'draft', sent_at = NULL WHERE id = :id"
     ), {"id": invoice_id})
+    fl = (await db.execute(text("SELECT flags FROM billing_periods WHERE id = :id"),
+                           {"id": billing_period_id})).scalar()
+    flags = json.loads(fl) if fl else []
+    if UNPOSTED_FLAG not in flags:
+        flags.append(UNPOSTED_FLAG)
     await db.execute(text(
-        "UPDATE billing_periods SET status = 'invoiced' WHERE id = :id"
-    ), {"id": billing_period_id})
+        "UPDATE billing_periods SET status = 'invoiced', flags = :f WHERE id = :id"
+    ), {"id": billing_period_id, "f": json.dumps(flags)})
 
+    entry = removed["removed_entry"]
     action = (
         f"invoice_unpost: invoice_id={invoice_id} invoice_number={invoice_number} "
-        f"billing_period_id={billing_period_id} prior_status=sent new_status=draft "
-        f'reason="{reason}" -- sent-bill correction path, distinct from a normal revert'
+        f"billing_period_id={billing_period_id} prior_status={status} new_status=draft "
+        f"ledger_entry_removed="
+        + (f"{entry['entry_no']} (id={entry['id']} amount={entry['amount']} "
+           f"posted={entry['posted_date']})" if entry else "none")
+        + f" ledger_entries_released={removed['released_entry_ids']} "
+        + f'reason="{reason}"'
     )
-    await _audit(db, admin, action, "invoice_unpost")
+    await _audit(db, admin, action[:1000], "invoice_unpost")   # user_log.action is 1000
     await db.commit()
 
     return {
@@ -319,6 +343,8 @@ async def unpost_invoice(
         "invoice_number":     invoice_number,
         "billing_period_id":  billing_period_id,
         "status":             "draft",
+        "prior_status":       status,
+        **removed,
     }
 
 
@@ -354,7 +380,8 @@ async def search_billing_corrections(
     endpoints stay require_admin, and the frontend hides those buttons for
     non-admins.
     """
-    if status and status not in VALID_CORRECTION_STATUSES:
+    statuses = [x.strip() for x in status.split(",") if x.strip()] if status else []
+    if any(x not in VALID_CORRECTION_STATUSES for x in statuses):
         raise HTTPException(status_code=422, detail=f"status must be one of {sorted(VALID_CORRECTION_STATUSES)}")
 
     conditions = ["1=1"]
@@ -366,9 +393,10 @@ async def search_billing_corrections(
     if bill_number:
         conditions.append("i.invoice_number LIKE :bill_number")
         params["bill_number"] = f"%{bill_number.strip()}%"
-    if status:
-        conditions.append("COALESCE(i.status, bp.status) = :status")
-        params["status"] = status
+    if statuses:   # one status, or several comma-separated (e.g. posted,sent)
+        names = [f"st{n}" for n in range(len(statuses))]
+        conditions.append(f"COALESCE(i.status, bp.status) IN ({', '.join(':' + x for x in names)})")
+        params.update(dict(zip(names, statuses)))
     if date_from:
         conditions.append("bp.service_end >= :date_from")
         params["date_from"] = date_from

@@ -7,13 +7,17 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from controllers import cancel_rebill
+
 # ── D-row field positions (index 0 = row-type prefix 'D') ────────────────────
 
 class _P867:
+    PURPOSE      = 3   # ORIGINAL / ORIGINAL_FINAL / cancel / replace
     DOC_TRACKING = 5
     TDSP_DUNS    = 10
     TDSP_NAME    = 11
     ESI_ID       = 14
+    ORIG_TRACKING = 15  # Original_Tracking_Number (set on cancels)
     PTD_CODE     = 21
     READING_TYPE = 23
     CONSUMPTION  = 25
@@ -24,11 +28,13 @@ class _P867:
     EST_REASON   = 58
 
 class _P810:
+    PURPOSE      = 3   # ORIGINAL / cancel / replace
     SUB_PURPOSE  = 4
     DOC_TRACKING = 5
     TDSP_DUNS    = 10
     TDSP_NAME    = 11
     ESI_ID       = 14
+    ORIG_TRACKING = 15  # Original_Tracking_Number (set on cancels)
     ORIG_DOC_ID  = 16
     LINE_ITEM    = 19
     RATE_CLASS   = 21
@@ -190,6 +196,8 @@ def _collapse_867_group(tracking: str, rows: list) -> dict:
 
     return {
         'document_tracking_number': tracking,
+        'purpose':           _f(first, _P867.PURPOSE) or None,
+        'original_tracking_number': _f(first, _P867.ORIG_TRACKING) or None,
         'esi_id':            esi_id,
         'tdsp_duns':         tdsp_duns,
         'tdsp_name':         tdsp_name,
@@ -242,6 +250,8 @@ def parse_810(content: str) -> dict:
 
         line_items.append({
             'document_tracking_number': _f(parts, _P810.DOC_TRACKING),
+            'purpose':              _f(parts, _P810.PURPOSE) or None,
+            'original_tracking_number': _f(parts, _P810.ORIG_TRACKING) or None,
             'esi_id':               _f(parts, _P810.ESI_ID),
             'tdsp_duns':            _f(parts, _P810.TDSP_DUNS) or None,
             'tdsp_name':            _f(parts, _P810.TDSP_NAME) or None,
@@ -876,25 +886,34 @@ async def ingest_867(
             results.append({'esi_id': esi_id, 'status': 'error', 'reason': 'missing key fields'})
             continue
 
-        # Insert edi_867_usage (IGNORE on duplicate esi+period)
+        kind = cancel_rebill.classify_purpose(rec.get('purpose'), rec.get('original_tracking_number'))
+        replaces_bp_id = None
+        if kind == 'original' and await cancel_rebill.live_usage(
+                db, esi_id, rec['service_start'], rec['service_end']):
+            # Same ESI + period already in force: a re-send, not new usage.
+            results.append({'esi_id': esi_id, 'status': 'skipped_duplicate'})
+            continue
+
+        # Store the row whatever its purpose (history), then act on it.
         raw_json = json.dumps(rec['raw_segments'])
         r2 = await db.execute(text("""
             INSERT IGNORE INTO edi_867_usage
-              (edi_file_id, esi_id, document_tracking_number,
+              (edi_file_id, esi_id, document_tracking_number, purpose,
                tdsp_name, tdsp_duns, meter_number,
                service_start, service_end, billing_days,
                usage_kwh, kw_demand, ptd_code, reading_type_code,
                is_estimated, meter_type, raw_segments, status)
             VALUES
-              (:edi_file_id, :esi_id, :tracking,
+              (:edi_file_id, :esi_id, :tracking, :purpose,
                :tdsp_name, :tdsp_duns, :meter_number,
                :svc_start, :svc_end, :billing_days,
                :usage_kwh, :kw_demand, :ptd_code, :reading_type,
-               :is_estimated, :meter_type, :raw_segments, 'unmatched')
+               :is_estimated, :meter_type, :raw_segments, :status)
         """), {
             'edi_file_id':   edi_file_id,
             'esi_id':        esi_id,
             'tracking':      rec['document_tracking_number'],
+            'purpose':       (rec.get('purpose') or 'ORIGINAL')[:20],
             'tdsp_name':     rec['tdsp_name'],
             'tdsp_duns':     rec['tdsp_duns'],
             'meter_number':  rec['meter_number'],
@@ -908,142 +927,36 @@ async def ingest_867(
             'is_estimated':  rec['is_estimated'],
             'meter_type':    rec['meter_type'],
             'raw_segments':  raw_json,
+            # Cancel / replace / unrecognised: 'held' -- it goes to the
+            # cancel/rebill bucket and changes nothing until a person decides.
+            'status':        'unmatched' if kind == 'original' else 'held',
         })
         usage_id = r2.lastrowid
 
         if usage_id == 0:
-            # Duplicate — fetch existing row id
-            ex = await db.execute(text(
-                "SELECT id FROM edi_867_usage WHERE esi_id=:e AND service_start=:s AND service_end=:n LIMIT 1"
-            ), {'e': esi_id, 's': rec['service_start'], 'n': rec['service_end']})
-            row = ex.fetchone()
-            usage_id = row[0] if row else None
+            # Same document tracking number already loaded.
             results.append({'esi_id': esi_id, 'status': 'skipped_duplicate'})
             continue
 
-        # ── Contract matching with multi-segment proration ────────────────────
-        svc_start    = rec['service_start']
-        svc_end      = rec['service_end']
-        billing_days = rec['billing_days']   # (svc_end - svc_start).days
-
-        segments = await _fetch_contract_segments(db, esi_id, svc_start, svc_end)
-
-        if not segments:
-            await db.execute(text(
-                "UPDATE edi_867_usage SET status='no_contract' WHERE id=:id"
-            ), {'id': usage_id})
-            results.append({'esi_id': esi_id, 'status': 'no_contract'})
+        if kind != 'original':
+            res = await cancel_rebill.queue_867(db, usage_id, rec, kind, edi_file_id)
+            results.append({'esi_id': esi_id, 'status': 'cancel_rebill_bucket',
+                            'kind': kind, **res})
             continue
 
-        multi = len(segments) > 1
-        match = _compute_energy_from_segments(segments, billing_days, rec['usage_kwh'])
-        contract_rate = match['contract_rate']
-        meter_fee     = match['meter_fee']
-        energy_charge = match['energy_charge']
-        flags         = match['flags']
-        energy_rows   = match['energy_rows']
+        # A new period for dates that were cancelled before points back to it.
+        replaces_bp_id = await cancel_rebill.last_cancelled_period(
+            db, esi_id, rec['service_start'], rec['service_end'])
 
-        # Create billing_period (IGNORE on duplicate esi+period — 867 re-send)
-        bp = await db.execute(text("""
-            INSERT IGNORE INTO billing_periods
-              (esi_id, edi_867_id, service_start, service_end,
-               billing_days, usage_kwh, kw_demand,
-               contract_rate, meter_fee, energy_charge,
-               has_810, flags, status)
-            VALUES
-              (:esi_id, :edi_867_id, :svc_start, :svc_end,
-               :billing_days, :usage_kwh, :kw_demand,
-               :contract_rate, :meter_fee, :energy_charge,
-               0, :flags, 'draft')
-        """), {
-            'esi_id':        esi_id,
-            'edi_867_id':    usage_id,
-            'svc_start':     svc_start,
-            'svc_end':       svc_end,
-            'billing_days':  billing_days,
-            'usage_kwh':     rec['usage_kwh'],
-            'kw_demand':     rec['kw_demand'],
-            'contract_rate': contract_rate,
-            'meter_fee':     meter_fee,
-            'energy_charge': energy_charge,
-            'flags':         json.dumps(flags) if flags else None,
-        })
-        bp_id        = bp.lastrowid
-        is_new_bp    = bp_id != 0
+        res = await build_period_from_usage(db, usage_id, replaces_bp_id=replaces_bp_id)
+        if res.get('status') == 'matched':
+            records_matched += 1
+        results.append(res)
 
-        if not is_new_bp:
-            ex = await db.execute(text(
-                "SELECT id FROM billing_periods WHERE esi_id=:e AND service_start=:s AND service_end=:n LIMIT 1"
-            ), {'e': esi_id, 's': svc_start, 'n': svc_end})
-            row = ex.fetchone()
-            bp_id = row[0] if row else None
-
-        # Back-link edi_867_usage → billing_period
-        await db.execute(text(
-            "UPDATE edi_867_usage SET status='matched', billing_period_id=:bp_id WHERE id=:id"
-        ), {'bp_id': bp_id, 'id': usage_id})
-
-        # Multi-segment: insert one billing_period_charges row per energy segment
-        # plus one meter_fee row, but only when this is a newly created period.
-        if multi and is_new_bp and bp_id and 'contract_coverage_gap' not in flags:
-            for i, er in enumerate(energy_rows):
-                await db.execute(text("""
-                    INSERT INTO billing_period_charges
-                      (billing_period_id, charge_source, charge_category,
-                       description, amount, quantity, unit_rate, unit,
-                       is_taxable, sort_order)
-                    VALUES
-                      (:bp_id, 'supplier', 'energy',
-                       :desc, :amount, :qty, :rate, 'kWh',
-                       1, :sort)
-                """), {
-                    'bp_id':  bp_id,
-                    'desc':   er['description'],
-                    'amount': er['amount'],
-                    'qty':    er['quantity'],
-                    'rate':   er['unit_rate'],
-                    'sort':   i,
-                })
-            if meter_fee is not None and meter_fee > 0:
-                await db.execute(text("""
-                    INSERT INTO billing_period_charges
-                      (billing_period_id, charge_source, charge_category,
-                       description, amount, quantity, unit_rate, unit,
-                       is_taxable, sort_order)
-                    VALUES
-                      (:bp_id, 'supplier', 'meter_fee',
-                       'Meter Fee', :amount, 1, :rate, NULL,
-                       1, 99)
-                """), {'bp_id': bp_id, 'amount': meter_fee, 'rate': meter_fee})
-
-        # Addon charges — all new periods with contract coverage get addon rows
-        if is_new_bp and bp_id and 'contract_coverage_gap' not in flags:
-            new_addon_flags = await _insert_addon_charges(
-                db=db,
-                bp_id=bp_id,
-                esi_id=esi_id,
-                svc_start=svc_start,
-                svc_end=svc_end,
-                usage_kwh=Decimal(str(rec['usage_kwh'])) if rec['usage_kwh'] is not None else None,
-                billing_days=billing_days,
-            )
-            if new_addon_flags:
-                updated_flags = flags + [f for f in new_addon_flags if f not in flags]
-                await db.execute(text(
-                    "UPDATE billing_periods SET flags=:f WHERE id=:id"
-                ), {'f': json.dumps(updated_flags), 'id': bp_id})
-
-        # Retroactively link any 810 line items already loaded for this ESI+period
-        retro = await _retroactive_810_link(db, bp_id, esi_id, svc_start, svc_end)
-
-        records_matched += 1
-        results.append({
-            'esi_id':             esi_id,
-            'status':             'matched',
-            'billing_period_id':  bp_id,
-            'flags':              flags,
-            'retro_810_charges':  retro,
-        })
+    # Unbilled periods whose full cancel/rebill set is now in: replace them.
+    auto = await cancel_rebill.auto_replace(
+        db, [r.get('target_billing_period_id') for r in results
+             if r.get('status') == 'cancel_rebill_bucket'])
 
     # Update edi_files counters
     await db.execute(text(
@@ -1058,8 +971,141 @@ async def ingest_867(
         'interchange':      interchange,
         'records_found':    len(parsed['esi_records']),
         'records_matched':  records_matched,
+        'auto_replaced':    auto,
         'results':          results,
     }
+
+async def build_period_from_usage(db: AsyncSession, usage_id: int,
+                                  replaces_bp_id: Optional[int] = None) -> dict:
+    """Match one stored 867 usage row to its contract(s) and build its
+    billing period with charges. Used by ingest_867 and by cancel/rebill
+    (a rebuilt period points back with replaces_bp_id)."""
+    u = await db.execute(text("""
+        SELECT esi_id, service_start, service_end, billing_days, usage_kwh, kw_demand
+        FROM edi_867_usage WHERE id = :id
+    """), {'id': usage_id})
+    row = u.mappings().fetchone()
+    if not row:
+        return {'status': 'error', 'reason': f'867 usage {usage_id} not found'}
+    rec = dict(row)
+    esi_id = rec['esi_id']
+
+    # ── Contract matching with multi-segment proration ────────────────────
+    svc_start    = rec['service_start']
+    svc_end      = rec['service_end']
+    billing_days = rec['billing_days']   # (svc_end - svc_start).days
+
+    segments = await _fetch_contract_segments(db, esi_id, svc_start, svc_end)
+
+    if not segments:
+        await db.execute(text(
+            "UPDATE edi_867_usage SET status='no_contract' WHERE id=:id"
+        ), {'id': usage_id})
+        return {'esi_id': esi_id, 'status': 'no_contract'}
+
+    multi = len(segments) > 1
+    match = _compute_energy_from_segments(segments, billing_days, rec['usage_kwh'])
+    contract_rate = match['contract_rate']
+    meter_fee     = match['meter_fee']
+    energy_charge = match['energy_charge']
+    flags         = match['flags']
+    energy_rows   = match['energy_rows']
+
+    # Create billing_period (the caller has checked there is no live one)
+    bp = await db.execute(text("""
+        INSERT INTO billing_periods
+          (esi_id, edi_867_id, replaces_billing_period_id, service_start, service_end,
+           billing_days, usage_kwh, kw_demand,
+           contract_rate, meter_fee, energy_charge,
+           has_810, flags, status)
+        VALUES
+          (:esi_id, :edi_867_id, :replaces, :svc_start, :svc_end,
+           :billing_days, :usage_kwh, :kw_demand,
+           :contract_rate, :meter_fee, :energy_charge,
+           0, :flags, 'draft')
+    """), {
+        'esi_id':        esi_id,
+        'edi_867_id':    usage_id,
+        'replaces':      replaces_bp_id,
+        'svc_start':     svc_start,
+        'svc_end':       svc_end,
+        'billing_days':  billing_days,
+        'usage_kwh':     rec['usage_kwh'],
+        'kw_demand':     rec['kw_demand'],
+        'contract_rate': contract_rate,
+        'meter_fee':     meter_fee,
+        'energy_charge': energy_charge,
+        'flags':         json.dumps(flags) if flags else None,
+    })
+    bp_id        = bp.lastrowid
+    is_new_bp    = True
+
+    # Back-link edi_867_usage → billing_period
+    await db.execute(text(
+        "UPDATE edi_867_usage SET status='matched', billing_period_id=:bp_id WHERE id=:id"
+    ), {'bp_id': bp_id, 'id': usage_id})
+
+    # Multi-segment: insert one billing_period_charges row per energy segment
+    # plus one meter_fee row, but only when this is a newly created period.
+    if multi and is_new_bp and bp_id and 'contract_coverage_gap' not in flags:
+        for i, er in enumerate(energy_rows):
+            await db.execute(text("""
+                INSERT INTO billing_period_charges
+                  (billing_period_id, charge_source, charge_category,
+                   description, amount, quantity, unit_rate, unit,
+                   is_taxable, sort_order)
+                VALUES
+                  (:bp_id, 'supplier', 'energy',
+                   :desc, :amount, :qty, :rate, 'kWh',
+                   1, :sort)
+            """), {
+                'bp_id':  bp_id,
+                'desc':   er['description'],
+                'amount': er['amount'],
+                'qty':    er['quantity'],
+                'rate':   er['unit_rate'],
+                'sort':   i,
+            })
+        if meter_fee is not None and meter_fee > 0:
+            await db.execute(text("""
+                INSERT INTO billing_period_charges
+                  (billing_period_id, charge_source, charge_category,
+                   description, amount, quantity, unit_rate, unit,
+                   is_taxable, sort_order)
+                VALUES
+                  (:bp_id, 'supplier', 'meter_fee',
+                   'Meter Fee', :amount, 1, :rate, NULL,
+                   1, 99)
+            """), {'bp_id': bp_id, 'amount': meter_fee, 'rate': meter_fee})
+
+    # Addon charges — all new periods with contract coverage get addon rows
+    if is_new_bp and bp_id and 'contract_coverage_gap' not in flags:
+        new_addon_flags = await _insert_addon_charges(
+            db=db,
+            bp_id=bp_id,
+            esi_id=esi_id,
+            svc_start=svc_start,
+            svc_end=svc_end,
+            usage_kwh=Decimal(str(rec['usage_kwh'])) if rec['usage_kwh'] is not None else None,
+            billing_days=billing_days,
+        )
+        if new_addon_flags:
+            updated_flags = flags + [f for f in new_addon_flags if f not in flags]
+            await db.execute(text(
+                "UPDATE billing_periods SET flags=:f WHERE id=:id"
+            ), {'f': json.dumps(updated_flags), 'id': bp_id})
+
+    # Retroactively link any 810 line items already loaded for this ESI+period
+    retro = await _retroactive_810_link(db, bp_id, esi_id, svc_start, svc_end)
+
+    return {
+        'esi_id':             esi_id,
+        'status':             'matched',
+        'billing_period_id':  bp_id,
+        'flags':              flags,
+        'retro_810_charges':  retro,
+    }
+
 
 # ── 810 ingestion ─────────────────────────────────────────────────────────────
 
@@ -1113,16 +1159,18 @@ async def ingest_810(
 
     records_mapped = 0
     results = []
+    bucket_docs: dict = {}   # cancel/replace/unknown lines, by document
 
     for li in parsed['line_items']:
         esi_id    = li['esi_id']
         tdsp_duns = li['tdsp_duns']
+        kind      = cancel_rebill.classify_purpose(li.get('purpose'), li.get('original_tracking_number'))
 
         # Insert line item
         r2 = await db.execute(text("""
             INSERT INTO edi_810_line_items
               (edi_file_id, esi_id, tdsp_name, tdsp_duns,
-               document_tracking_number, original_document_id,
+               document_tracking_number, original_document_id, purpose,
                document_sub_purpose, service_start, service_end,
                line_item_number, charge_code, charge_description,
                charge_amount, charge_rate, charge_quantity,
@@ -1130,12 +1178,12 @@ async def ingest_810(
                utility_rate_class, invoice_total_amount, status)
             VALUES
               (:edi_file_id, :esi_id, :tdsp_name, :tdsp_duns,
-               :doc_tracking, :orig_doc_id,
+               :doc_tracking, :orig_doc_id, :purpose,
                :sub_purpose, :svc_start, :svc_end,
                :line_item, :charge_code, :charge_desc,
                :amount, :rate, :qty,
                :uom, :reg_qty, :comments,
-               :rate_class, :inv_total, 'unmapped')
+               :rate_class, :inv_total, :status)
         """), {
             'edi_file_id':  edi_file_id,
             'esi_id':       esi_id,
@@ -1143,6 +1191,8 @@ async def ingest_810(
             'tdsp_duns':    tdsp_duns,
             'doc_tracking': li['document_tracking_number'],
             'orig_doc_id':  li['original_document_id'],
+            'purpose':      (li.get('purpose') or 'ORIGINAL')[:20],
+            'status':       'unmapped' if kind == 'original' else 'held',
             'sub_purpose':  li['document_sub_purpose'],
             'svc_start':    li['service_start'],
             'svc_end':      li['service_end'],
@@ -1159,6 +1209,15 @@ async def ingest_810(
             'inv_total':    li['invoice_total_amount'],
         })
         line_item_id = r2.lastrowid
+
+        if kind != 'original':
+            # Goes to the cancel/rebill bucket (one item per document) after
+            # the loop; changes nothing until a person decides.
+            bucket_docs.setdefault((esi_id, li['document_tracking_number']), []).append(
+                {**li, 'id': line_item_id, 'kind': kind})
+            results.append({'esi_id': esi_id, 'charge_code': li['charge_code'],
+                            'status': 'cancel_rebill_bucket', 'kind': kind})
+            continue
 
         # Look up charge mapping
         mapping = await _get_charge_mapping(db, li['charge_code'], tdsp_duns)
@@ -1192,6 +1251,8 @@ async def ingest_810(
             WHERE esi_id = :esi_id
               AND service_start = :svc_start
               AND service_end   = :svc_end
+              AND status <> 'cancelled'
+            ORDER BY id DESC
             LIMIT 1
         """), {
             'esi_id':    esi_id,
@@ -1230,6 +1291,12 @@ async def ingest_810(
             'status':            'mapped',
         })
 
+    bucket = []
+    for lines in bucket_docs.values():
+        bucket.append(await cancel_rebill.queue_810(db, lines, edi_file_id))
+    auto = await cancel_rebill.auto_replace(
+        db, [b.get('target_billing_period_id') for b in bucket])
+
     await db.execute(text(
         "UPDATE edi_files SET status='processed', records_matched=:m WHERE id=:id"
     ), {'m': records_mapped, 'id': edi_file_id})
@@ -1242,5 +1309,7 @@ async def ingest_810(
         'interchange':     interchange,
         'records_found':   len(parsed['line_items']),
         'records_mapped':  records_mapped,
+        'cancel_rebill':   bucket,
+        'auto_replaced':   auto,
         'results':         results,
     }

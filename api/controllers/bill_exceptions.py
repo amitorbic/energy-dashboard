@@ -1,0 +1,71 @@
+"""Bill exceptions that stop a bill from posting until someone decides.
+
+The user's rule (2026-12-22): an exception is checked on the generated bill.
+If it is approved, the bill posts as it is; if not, the bill is reverted, the
+cause fixed, and the bill made again from the EDI.
+
+Exceptions live in billing_periods.flags (the JSON list the period screens
+already show). Approving one swaps the flag for "approved:<flag>"; reverting
+re-derives the flags, so an approval never outlives the bill it was given on.
+"""
+import json
+import time
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+# A sub meter billed under a master gets the master's due date. Raised when the
+# sub's own contract says a different number of due days.
+SUB_DUE_DAYS = "sub_due_days_differ_from_master"
+
+# Exceptions that hold a bill back from posting until approved.
+HOLD = (SUB_DUE_DAYS,)
+
+APPROVED = "approved:"
+
+
+class BillExceptionError(Exception):
+    pass
+
+
+def open_exceptions(flags) -> list[str]:
+    """The holding exceptions on a period that nobody has approved yet."""
+    flags = json.loads(flags) if isinstance(flags, str) else (flags or [])
+    return [f for f in flags if f in HOLD]
+
+
+async def period_flags(db: AsyncSession, invoice_id: int):
+    r = await db.execute(text("""
+        SELECT i.status, i.invoice_number, i.billing_period_id, bp.flags
+        FROM invoices i LEFT JOIN billing_periods bp ON bp.id = i.billing_period_id
+        WHERE i.id = :id
+    """), {"id": invoice_id})
+    return r.mappings().first()
+
+
+async def approve(db: AsyncSession, invoice_id: int, flag: str, user: dict, note: str = "") -> dict:
+    """Approve one exception on one draft bill, and log who did it."""
+    if flag not in HOLD:
+        raise BillExceptionError(f"'{flag}' is not an exception that can be approved")
+    row = await period_flags(db, invoice_id)
+    if not row:
+        raise BillExceptionError(f"Invoice {invoice_id} not found")
+    if row["status"] != "draft":
+        raise BillExceptionError(f"Invoice {invoice_id} is '{row['status']}', only a draft bill's exception can be approved")
+    flags = json.loads(row["flags"]) if row["flags"] else []
+    if flag not in flags:
+        raise BillExceptionError(f"Invoice {invoice_id} has no open '{flag}' exception")
+    flags = [APPROVED + f if f == flag else f for f in flags]
+    await db.execute(text("UPDATE billing_periods SET flags = :f WHERE id = :id"),
+                     {"f": json.dumps(flags), "id": row["billing_period_id"]})
+    note = (note or "").strip()
+    action = (f"Approved bill exception {flag} on invoice {row['invoice_number']} "
+              f"(id {invoice_id}, billing_period {row['billing_period_id']})"
+              + (f' note="{note}"' if note else ""))
+    await db.execute(text(
+        "INSERT INTO user_log (uid, user_name, broker_name, action, date, flag) "
+        "VALUES (:uid, :uname, NULL, :action, :date, 'bill_exception_approve')"
+    ), {"uid": user.get("user_id") or user.get("sub") or 0,
+        "uname": user.get("username") or user.get("email") or "user",
+        "action": action[:1000], "date": str(int(time.time()))})
+    return {"id": invoice_id, "approved": flag, "open_exceptions": open_exceptions(flags)}
