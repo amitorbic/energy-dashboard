@@ -448,3 +448,39 @@ def test_auto_replace_full_set_before_billing(db_session):
         assert adj[("867", "cancel")] is None and adj[("867", "replace")] is None
 
     loop.run_until_complete(flow())
+
+
+def test_second_replace_for_same_dates_is_refused_cleanly(db_session):
+    """Two replaces for one original: the first rebills, the second is refused
+    with a clear reason and changes nothing (no duplicate-key error)."""
+    loop, db = db_session
+
+    async def one(sql, **p):
+        return (await db.execute(text(sql), p)).mappings().fetchone()
+
+    async def flow():
+        P = ("3/1/2027", "4/1/2027")
+        r = await BE.ingest_867(f867("D1", [("ORIGINAL", "DU0", None, *P, 1000)]), "a", "t", db)
+        assert "billing_period_id" in r["results"][0], r["results"][0]
+        q = []
+        for ic, trk, kwh in (("D2", "DU1", 1100), ("D3", "DU2", 1200)):
+            r = await BE.ingest_867(f867(ic, [("REPLACE", trk, "DU0", *P, kwh)]), "a", "t", db)
+            q.append(r["results"][0]["queue_id"])
+        await db.commit()
+
+        out = await CR.decide(db, q[0], "rebill", "t")
+        await db.commit()
+        assert out["new_billing_period_id"]
+
+        counts = "SELECT (SELECT COUNT(*) FROM billing_periods WHERE esi_id=:e AND status<>'cancelled') bp, " \
+                 "(SELECT COUNT(*) FROM edi_867_usage WHERE esi_id=:e AND status IN " \
+                 "('unmatched','matched','no_contract')) u"
+        before = dict(await one(counts, e=ESI))
+        res = await CR.decide_many(db, [q[1]], "rebill", "t")
+        await db.commit()
+        assert res["succeeded"] == 0 and "already have live usage" in res["results"][0]["reason"]
+        assert dict(await one(counts, e=ESI)) == before
+        assert (await one("SELECT status FROM cancel_rebill_queue WHERE id=:q", q=q[1]))["status"] == "open"
+        assert (await one("SELECT status FROM edi_867_usage WHERE document_tracking_number='DU2'"))["status"] == "held"
+
+    loop.run_until_complete(flow())

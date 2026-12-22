@@ -295,6 +295,14 @@ async def _rebill_867(db: AsyncSession, q: dict, by: str) -> dict:
         await db.execute(text("UPDATE edi_867_usage SET status = 'cancel' WHERE id = :id"),
                          {"id": q["edi_867_id"]})
     else:
+        # Another document already holds these dates live (a second replace for
+        # the same original, or a new original sent after a cancel). The
+        # database key (migration 084) would refuse it anyway; say why instead.
+        if (await live_usage(db, q["esi_id"], q["service_start"], q["service_end"])
+                or await _live_period_id(db, q["esi_id"], q["service_start"], q["service_end"])):
+            raise RebillError(
+                f"Cancel/rebill {q['id']}: these service dates already have live usage or a "
+                f"live billing period; send this one to adjustments or dismiss it")
         await db.execute(text("UPDATE edi_867_usage SET status = 'unmatched' WHERE id = :id"),
                          {"id": q["edi_867_id"]})
         res = await build_period_from_usage(db, q["edi_867_id"],
