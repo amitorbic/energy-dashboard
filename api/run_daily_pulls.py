@@ -5,7 +5,8 @@ cannot reach ERCOT itself (its IP is blocked and the proxy subscription is not r
 What it does, in order:
   1. Checks the VPN adapter is up (ERCOT must be reachable from this PC). If not, it stops.
   2. Opens an SSH tunnel to the live server's MySQL (unless one is already open).
-  3. Runs pull_ercot_weather_forecast.py, pull_ercot_actuals.py, pull_ercot_model_forecast.py.
+  3. Runs pull_ercot_weather_forecast.py, pull_ercot_actuals.py, pull_ercot_model_forecast.py
+     and pull_ercot_prices.py.
   4. Closes the tunnel it opened. Writes everything to a log file.
 
 Settings live OUTSIDE the project, in the file named by --vps-env (default
@@ -38,6 +39,7 @@ PULLS = [
     ("pull_ercot_weather_forecast.py", 30 * 60),
     ("pull_ercot_actuals.py", 3 * 3600),
     ("pull_ercot_model_forecast.py", 30 * 60),
+    ("pull_ercot_prices.py", 30 * 60),
 ]
 
 
