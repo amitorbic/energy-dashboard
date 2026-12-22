@@ -1,0 +1,3 @@
+# models and scored lists hold customer data
+out/
+__pycache__/
