@@ -157,6 +157,10 @@ async def _revert_one(db: AsyncSession, admin: dict, billing_period_id: int,
     if not bp_row:
         raise HTTPException(status_code=404, detail=f"Billing period {billing_period_id} not found")
     _, esi_id, bp_status = bp_row
+    if bp_status == "cancelled":
+        # Its replacement holds the dates now; reverting would make two live periods.
+        raise HTTPException(status_code=409, detail=(
+            "This billing period was cancelled by a cancel/rebill and cannot be reverted."))
 
     if bulk:
         fl = (await db.execute(text("SELECT flags FROM billing_periods WHERE id = :id"),

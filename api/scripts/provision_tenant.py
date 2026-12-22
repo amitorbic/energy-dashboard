@@ -200,7 +200,18 @@ def _parse_expected_keys(migrations_dir: str) -> set[tuple[str, str, str]]:
         )
     if not found:
         raise RuntimeError(f"No key list found in {path}")
-    return {(t, kind, re.sub(r"[`\s]", "", cols).lower()) for t, kind, cols in found}
+    keys = {(t, kind, re.sub(r"[`\s]", "", cols).lower()) for t, kind, cols in found}
+    return {_REPLACED_KEYS.get(k, k) for k in keys}
+
+
+# Keys from 070's list that a later migration replaced. 078 dropped
+# uq_esi_period (a cancelled row and its replacement share ESI + dates) and
+# 084 added uq_esi_period_live, which adds the stored is_live column
+# (1 = in force, NULL = cancelled history), so only live rows must be unique.
+_REPLACED_KEYS = {
+    (t, "UQ", "esi_id,service_start,service_end"): (t, "UQ", "esi_id,service_start,service_end,is_live")
+    for t in ("edi_867_usage", "billing_periods")
+}
 
 
 async def find_missing_keys(cur) -> list[str]:
