@@ -273,7 +273,10 @@ export default function ViewEnrollments() {
   const [sort, setSort]     = useState<SortMode>("default");
   const [loading, setLoading] = useState(true);
   const [modal, setModal]   = useState<ModalState>(null);
-  const admin = isAdmin();
+  // Read after mount: the server render has no localStorage, so reading the
+  // role during render made the two renders differ (hydration error).
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => { setAdmin(isAdmin()); }, []);
 
   const load = (s: SortMode) => {
     setLoading(true);

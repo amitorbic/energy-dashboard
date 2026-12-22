@@ -74,7 +74,10 @@ const PAGE_SIZE = 100;
 // ── page ──────────────────────────────────────────────────────────────────────
 
 export default function BillingRevertPage() {
-  const admin = isAdmin();
+  // Read after mount: the server render has no localStorage, so reading the
+  // role during render made the two renders differ (hydration error).
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => { setAdmin(isAdmin()); }, []);
 
   const [rows, setRows]       = useState<CorrectionRow[]>([]);
   const [loading, setLoading] = useState(true);

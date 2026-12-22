@@ -100,7 +100,10 @@ function UnmatchedTable({ rows, loading, onRefresh }: {
 }) {
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [rowError, setRowError]     = useState<{ id: number; msg: string } | null>(null);
-  const admin = isAdmin();
+  // Read after mount: the server render has no localStorage, so reading the
+  // role during render made the two renders differ (hydration error).
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => { setAdmin(isAdmin()); }, []);
 
   const handleDelete = async (row: UnmatchedEsi) => {
     if (!window.confirm(
