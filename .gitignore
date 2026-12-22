@@ -22,3 +22,6 @@ backtest_data/
 
 # What testers said on demo accounts (load_collections_demo.py)
 api/demo_results/
+
+# Deploy tool settings for this PC (server address)
+deploy/config.json

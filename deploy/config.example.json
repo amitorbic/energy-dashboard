@@ -1,0 +1,23 @@
+{
+  "ssh_target": "root@<server-ip>",
+  "app_path": "/var/www/energyapp",
+  "branch": "master",
+  "remote": "origin",
+  "databases": [
+    "energyapp"
+  ],
+  "db_auth": "env_file",
+  "pm2_apps": [
+    "energyapp-api",
+    "energyapp-frontend"
+  ],
+  "health_url": "http://127.0.0.1:8002/health",
+  "server_backup_dir": "/root/deploy-backups",
+  "server_backup_keep": 5,
+  "local_backup_dirs": [],
+  "mirror_remote": "",
+  "home_backup": {
+    "ssh_target": "user@<home-server-ip>",
+    "root": "/mnt/backup/orbic"
+  }
+}
