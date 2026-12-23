@@ -335,6 +335,11 @@ async def upload_contract_renewal(
             for k in ("contract_end_date", "contract_start_date"):
                 if data[k] is not None:
                     data[k] = str(data[k]).strip()
+            # contract_start_date is a DATE column (contract_end_date is text):
+            # store YYYY-MM-DD, not the MM/DD/YYYY text, which became 0000-00-00.
+            # Pass 1 already checked the format.
+            if data["contract_start_date"]:
+                data["contract_start_date"] = parse_date(data["contract_start_date"], DATE_FORMATS_MDY)
             # Only supplied columns are inserted so absent/blank cells take the
             # column DEFAULT (several columns are NOT NULL, e.g. grt_tax_exempt).
             present = [c for c in valid_cols if data[c] is not None]
@@ -538,7 +543,21 @@ async def update_renewal_contact(
     # Required fields cannot be blanked; dates must be strict MM/DD/YYYY
     # (the sync trigger parses m/d/Y only and silently drops anything else).
     field_errors: list[str] = []
-    for f, col in (("contract_end_date", "contract_end_date"), ("contract_start_date", "contract_start_date"),
+    # contract_start_date is a DATE column (contract_end_date is text). Writing
+    # the MM/DD/YYYY text into it stored 0000-00-00, so it is always turned
+    # into YYYY-MM-DD here; blank clears it (NULL).
+    if "contract_start_date" in submitted:
+        raw_start = str(submitted["contract_start_date"]).strip()
+        if not raw_start:
+            submitted["contract_start_date"] = None
+        else:
+            iso_start = parse_date(raw_start, DATE_FORMATS_MDY)
+            if iso_start:
+                submitted["contract_start_date"] = iso_start
+            else:
+                field_errors.append(
+                    f"contract_start_date '{raw_start}' is not a valid date (expected MM/DD/YYYY)")
+    for f, col in (("contract_end_date", "contract_end_date"),
                    ("load_profile", "load_profile"), ("energy_rate", "contract_rate"),
                    ("annual_usage_kwh", "contract_renewal_usage")):
         if f not in submitted:
