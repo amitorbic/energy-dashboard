@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import io
 import os
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 
@@ -227,7 +227,12 @@ def _d(v) -> str:
     if not v:
         return ""
     if isinstance(v, str):
-        v = date.fromisoformat(v[:10])
+        s = v.strip()
+        try:
+            v = date.fromisoformat(s[:10])
+        except ValueError:
+            # contract_end_date is stored as MM/DD/YYYY text
+            v = datetime.strptime(s, "%m/%d/%Y").date()
     return v.strftime("%m/%d/%y")
 
 
