@@ -41,6 +41,7 @@ posted.
 | E3 | Capture `premise_county` and the `*_tax_exempt` flags for a new customer. | These come from a one-time backfill only (`BILLING_ENGINE.md` §5.1). |
 | E4 | Bundled or non-bundled product on the contract. | Not built. All billing assumes non-bundled (`BILLING_ENGINE.md` §5.2). |
 | E5 | Link each **Sub** contract to its master at enrollment (`contract_renewal.master_customer_id` = the master's customer number). | The master bill finds subs by `master_customer_id` (or `bill_to_id`). In local dev, 0 of the 4,588 Sub contracts have either filled, so no master bill can be built from today's data. |
+| E6 | Never leave two **active** contracts on one ESI ID covering the same days. Billing rule (user, 2026-12-23): the energy charge uses every contract that covers the service period, split by days (2, 3 or more, the switch day going to the new contract); everything else uses the most recent contract. | When two active contracts cover the same days, energy is charged once per contract. The bill is held with the exception `contracts_cover_same_days` until the contracts are fixed and the bill reverted and made again. |
 
 ## 3. Left in the billing engine
 

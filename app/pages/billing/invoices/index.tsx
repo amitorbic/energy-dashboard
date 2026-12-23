@@ -49,6 +49,8 @@ interface BulkResult {
 const EXCEPTION_LABELS: Record<string, string> = {
   sub_due_days_differ_from_master:
     "Sub meter's own contract due days differ from its master's (billed on the master's due date)",
+  contracts_cover_same_days:
+    "Two or more active contracts cover the same days, so energy is charged more than once. Fix the contracts in enrollment, then revert and bill again",
 };
 
 const STATUS_OPTIONS = [

@@ -7,7 +7,9 @@ from typing import Optional
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from controllers import bill_exceptions
 from controllers import cancel_rebill
+from controllers.contract_pick import contract_for_period
 
 # ── D-row field positions (index 0 = row-type prefix 'D') ────────────────────
 
@@ -382,7 +384,7 @@ async def _fetch_contract_segments(
     """
     all_cr = await db.execute(text("""
         SELECT contract_rate, other_charge,
-               contract_start_date, contract_end_date
+               contract_start_date, contract_end_date, serial
         FROM contract_renewal
         WHERE premise_id = :esi_id AND status = 'active'
         ORDER BY contract_start_date
@@ -390,7 +392,7 @@ async def _fetch_contract_segments(
 
     segments = []
     for cr_row in all_cr.fetchall():
-        c_rate_str, c_other, c_start, c_end_str = cr_row
+        c_rate_str, c_other, c_start, c_end_str, c_serial = cr_row
         if c_start is None:
             continue
         c_end    = _parse_date(str(c_end_str) if c_end_str else '')
@@ -406,6 +408,7 @@ async def _fetch_contract_segments(
             'ov_start': ov_start,
             'ov_end':   ov_end,
             'seg_days': seg_days,
+            'serial':   c_serial,
         })
     return segments
 
@@ -430,6 +433,10 @@ def _compute_energy_from_segments(
     """
     covered_days = sum(s['seg_days'] for s in segments)
     multi        = len(segments) > 1
+    # Two contracts on the same days (user, 2026-12-23): hold the bill
+    # (bill_exceptions.CONTRACT_OVERLAP) until enrollment fixes the contracts.
+    by_start = sorted(segments, key=lambda s: s['ov_start'])
+    overlap  = any(b['ov_start'] < a['ov_end'] for a, b in zip(by_start, by_start[1:]))
 
     if not segments or covered_days < billing_days:
         return {
@@ -484,7 +491,8 @@ def _compute_energy_from_segments(
     return {
         'contract_rate': None, 'meter_fee': meter_fee,
         'energy_charge': energy_charge,
-        'flags': ['multi_contract_period'], 'energy_rows': energy_rows,
+        'flags': ['multi_contract_period'] + ([bill_exceptions.CONTRACT_OVERLAP] if overlap else []),
+        'energy_rows': energy_rows,
     }
 
 
@@ -676,11 +684,15 @@ async def _insert_addon_charges(
     billing_days: int,
 ) -> list:
     """
-    Compute and insert billing_period_charges rows for all addon types attached
-    to this ESI's latest active contract.
+    Compute and insert billing_period_charges rows for the period's add-ons.
 
-    Flat basis: one charge per period at the current open rate.
-    Usage-based: one row per calendar month segment, rate prorated by days.
+    Flat basis (monthly): one charge per period at the current open rate, for
+    the add-ons on the most recent contract of the period (contract_pick).
+    Usage-based: like the energy charge (user, 2026-12-23), every contract that
+    covers the period bills its own usage-based add-ons for its own days, one
+    row per calendar month (or per contract part of a month), each at the rate
+    effective for that month. One contract covering the whole period gives one
+    row per calendar month, as before.
     Snapshot principle: rates are copied at INSERT time.
 
     Returns list of flag strings to append to billing_period (may be empty).
@@ -688,140 +700,105 @@ async def _insert_addon_charges(
     """
     new_flags: list = []
 
-    # Resolve the LATEST active contract for this ESI.
-    # ORDER BY contract_start_date DESC mirrors the meter_fee rule in ingest_867:
-    # in multi-contract periods the newest contract governs which addons apply.
-    cr_r = await db.execute(text("""
-        SELECT serial FROM contract_renewal
-        WHERE premise_id = :esi_id AND status = 'active'
-        ORDER BY contract_start_date DESC
-        LIMIT 1
-    """), {'esi_id': esi_id})
-    cr_row = cr_r.fetchone()
-    if not cr_row:
+    segments = await _fetch_contract_segments(db, esi_id, svc_start, svc_end)
+    if not segments:
         return new_flags
-    contract_serial = cr_row[0]
+    picked = await contract_for_period(db, esi_id, svc_start, svc_end)
+    multi = len(segments) > 1
 
-    addon_r = await db.execute(text("""
-        SELECT cac.addon_type_id, act.code, act.description,
-               act.calculation_basis, act.is_taxable
-        FROM contract_addon_charges cac
-        JOIN addon_charge_types act ON act.id = cac.addon_type_id
-        WHERE cac.contract_serial = :serial
-        ORDER BY act.code
-    """), {'serial': contract_serial})
-    addon_rows = addon_r.fetchall()
+    async def _addons(serial, basis):
+        r = await db.execute(text("""
+            SELECT cac.addon_type_id, act.code, act.description, act.is_taxable
+            FROM contract_addon_charges cac
+            JOIN addon_charge_types act ON act.id = cac.addon_type_id
+            WHERE cac.contract_serial = :serial AND act.calculation_basis = :basis
+            ORDER BY act.code
+        """), {'serial': serial, 'basis': basis})
+        return r.fetchall()
 
-    if not addon_rows:
-        return new_flags
+    async def _insert(code, desc, amount, qty, rate, unit, taxable, sort):
+        await db.execute(text("""
+            INSERT INTO billing_period_charges
+              (billing_period_id, charge_source, charge_category,
+               charge_code, description, amount, quantity, unit_rate, unit,
+               is_taxable, sort_order)
+            VALUES
+              (:bp_id, 'supplier', 'addon',
+               :code, :desc, :amount, :qty, :rate, :unit,
+               :taxable, :sort)
+        """), {'bp_id': bp_id, 'code': code, 'desc': desc, 'amount': amount,
+               'qty': qty, 'rate': rate, 'unit': unit, 'taxable': taxable, 'sort': sort})
 
+    def _flag_missing():
+        if 'addon_rate_missing' not in new_flags:
+            new_flags.append('addon_rate_missing')
+
+    sort_offset = 0
+
+    # ── Flat basis: most recent contract of the period ───────────────────────
+    for addon_type_id, code, description, is_taxable_raw in (
+            await _addons(picked['serial'], 'flat') if picked else []):
+        flat_r = await db.execute(text("""
+            SELECT rate FROM addon_charge_type_rates
+            WHERE addon_type_id = :tid AND effective_to IS NULL
+            LIMIT 1
+        """), {'tid': addon_type_id})
+        flat_row = flat_r.fetchone()
+        if not flat_row:
+            _flag_missing()
+            continue
+        flat_rate = Decimal(str(flat_row[0]))
+        await _insert(code, description or code, flat_rate.quantize(Decimal('0.01')),
+                      1, flat_rate, None, int(bool(is_taxable_raw)), 200 + sort_offset)
+        sort_offset += 1
+
+    # ── Usage-based basis: each contract for its own days ────────────────────
     kwh = Decimal(str(usage_kwh)) if usage_kwh is not None else Decimal('0')
     daily_kwh = (kwh / Decimal(str(billing_days))) if billing_days > 0 else Decimal('0')
     month_segs = _calendar_month_segments(svc_start, svc_end)
-    sort_offset = 0
 
-    for addon_type_id, code, description, calc_basis, is_taxable_raw in addon_rows:
-        is_taxable = bool(is_taxable_raw)
-
-        # ── Flat basis ────────────────────────────────────────────────────────
-        # One charge per billing period at the current open rate.
-        # Which addons to bill is determined by the latest contract (above) —
-        # identical to how meter_fee picks the latest segment's other_charge.
-        if calc_basis == 'flat':
-            flat_r = await db.execute(text("""
-                SELECT rate FROM addon_charge_type_rates
-                WHERE addon_type_id = :tid AND effective_to IS NULL
-                LIMIT 1
-            """), {'tid': addon_type_id})
-            flat_row = flat_r.fetchone()
-            if not flat_row:
-                if 'addon_rate_missing' not in new_flags:
-                    new_flags.append('addon_rate_missing')
-                continue
-            flat_rate = Decimal(str(flat_row[0]))
-            await db.execute(text("""
-                INSERT INTO billing_period_charges
-                  (billing_period_id, charge_source, charge_category,
-                   charge_code, description, amount, quantity, unit_rate, unit,
-                   is_taxable, sort_order)
-                VALUES
-                  (:bp_id, 'supplier', 'addon',
-                   :code, :desc, :amount, 1, :rate, NULL,
-                   :taxable, :sort)
-            """), {
-                'bp_id':   bp_id,
-                'code':    code,
-                'desc':    description or code,
-                'amount':  flat_rate.quantize(Decimal('0.01')),
-                'rate':    flat_rate,
-                'taxable': int(is_taxable),
-                'sort':    200 + sort_offset,
-            })
-            sort_offset += 1
-            continue
-
-        # ── Usage-based basis ─────────────────────────────────────────────────
-        # Calendar-month proration: one row per month segment, each at the rate
-        # effective for that month. Snapshot principle: rate copied at INSERT.
-
-        rates_r = await db.execute(text("""
-            SELECT rate, effective_from, effective_to
-            FROM addon_charge_type_rates
-            WHERE addon_type_id = :tid
-              AND effective_from < :svc_end
-              AND (effective_to IS NULL OR effective_to >= :svc_start)
-            ORDER BY effective_from
-        """), {'tid': addon_type_id, 'svc_start': svc_start, 'svc_end': svc_end})
-
-        rate_rows = []
-        for rr in rates_r.fetchall():
-            r_rate = Decimal(str(rr[0]))
-            r_from = rr[1] if isinstance(rr[1], date) else date.fromisoformat(str(rr[1]))
-            r_to   = (rr[2] if isinstance(rr[2], date) else date.fromisoformat(str(rr[2]))) if rr[2] else None
-            rate_rows.append((r_rate, r_from, r_to))
-
-        if not rate_rows:
-            if 'addon_rate_missing' not in new_flags:
-                new_flags.append('addon_rate_missing')
-            continue
-
-        for seg_start, seg_end, month_days in month_segs:
-            seg_last = seg_end - timedelta(days=1)
-
-            seg_rate = None
-            for r_rate, r_from, r_to in rate_rows:
-                if r_from <= seg_last and (r_to is None or r_to >= seg_start):
-                    seg_rate = r_rate
-                    break
-
-            if seg_rate is None:
+    for cseg in sorted(segments, key=lambda x: x['ov_start']):
+        for addon_type_id, code, description, is_taxable_raw in await _addons(cseg['serial'], 'usage_based'):
+            rates_r = await db.execute(text("""
+                SELECT rate, effective_from, effective_to
+                FROM addon_charge_type_rates
+                WHERE addon_type_id = :tid
+                  AND effective_from < :svc_end
+                  AND (effective_to IS NULL OR effective_to >= :svc_start)
+                ORDER BY effective_from
+            """), {'tid': addon_type_id, 'svc_start': svc_start, 'svc_end': svc_end})
+            rate_rows = []
+            for rr in rates_r.fetchall():
+                r_rate = Decimal(str(rr[0]))
+                r_from = rr[1] if isinstance(rr[1], date) else date.fromisoformat(str(rr[1]))
+                r_to   = (rr[2] if isinstance(rr[2], date) else date.fromisoformat(str(rr[2]))) if rr[2] else None
+                rate_rows.append((r_rate, r_from, r_to))
+            if not rate_rows:
+                _flag_missing()
                 continue
 
-            month_label = seg_start.strftime('%b %Y')
-            charge_desc = f"{description} ({month_label})" if description else f"{code} ({month_label})"
-            seg_qty = (daily_kwh * Decimal(str(month_days))).quantize(Decimal('0.0001'))
-            seg_amt = (seg_qty * seg_rate).quantize(Decimal('0.01'))
-
-            await db.execute(text("""
-                INSERT INTO billing_period_charges
-                  (billing_period_id, charge_source, charge_category,
-                   charge_code, description, amount, quantity, unit_rate, unit,
-                   is_taxable, sort_order)
-                VALUES
-                  (:bp_id, 'supplier', 'addon',
-                   :code, :desc, :amount, :qty, :rate, 'kWh',
-                   :taxable, :sort)
-            """), {
-                'bp_id':   bp_id,
-                'code':    code,
-                'desc':    charge_desc,
-                'amount':  seg_amt,
-                'qty':     seg_qty,
-                'rate':    seg_rate,
-                'taxable': int(is_taxable),
-                'sort':    200 + sort_offset,
-            })
-            sort_offset += 1
+            for m_start, m_end, _ in month_segs:
+                seg_start = max(m_start, cseg['ov_start'])
+                seg_end   = min(m_end, cseg['ov_end'])
+                days = (seg_end - seg_start).days
+                if days <= 0:
+                    continue
+                seg_last = seg_end - timedelta(days=1)
+                seg_rate = None
+                for r_rate, r_from, r_to in rate_rows:
+                    if r_from <= seg_last and (r_to is None or r_to >= seg_start):
+                        seg_rate = r_rate
+                        break
+                if seg_rate is None:
+                    continue
+                label = (f"{seg_start.strftime('%m/%d')}-{seg_end.strftime('%m/%d')}" if multi
+                         else seg_start.strftime('%b %Y'))
+                charge_desc = f"{description or code} ({label})"
+                seg_qty = (daily_kwh * Decimal(str(days))).quantize(Decimal('0.0001'))
+                seg_amt = (seg_qty * seg_rate).quantize(Decimal('0.01'))
+                await _insert(code, charge_desc, seg_amt, seg_qty, seg_rate, 'kWh',
+                              int(bool(is_taxable_raw)), 200 + sort_offset)
+                sort_offset += 1
 
     return new_flags
 

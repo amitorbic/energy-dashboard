@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from controllers import account_ledger as ledger
 from controllers import late_fee
 from controllers import bill_exceptions
+from controllers.contract_pick import contract_for_period
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -116,18 +117,15 @@ async def _compute_tax(
       - Multiple matching rows with the SAME total_tax_rate -> auto-resolve
         (lowest id) and proceed normally, no flag.
     """
-    cr = await db.execute(text("""
-        SELECT premise_city, premise_county,
-               city_tax_exempt, county_tax_exempt, mtacda_tax_exempt,
-               spdt_tax_exempt, spdt2_tax_exempt, state_tax_exempt,
-               grt_tax_exempt, puc_tax_exempt
-        FROM contract_renewal
-        WHERE premise_id = :esi_id AND status = 'active'
-        LIMIT 1
-    """), {'esi_id': esi_id})
-    cr_row = cr.fetchone()
-    if not cr_row:
+    # The contract active for this service period (controllers/contract_pick).
+    picked = await contract_for_period(db, esi_id, svc_start, svc_end)
+    if not picked:
         return Decimal('0.00')
+    cr_row = tuple(picked.get(k) for k in (
+        'premise_city', 'premise_county',
+        'city_tax_exempt', 'county_tax_exempt', 'mtacda_tax_exempt',
+        'spdt_tax_exempt', 'spdt2_tax_exempt', 'state_tax_exempt',
+        'grt_tax_exempt', 'puc_tax_exempt'))
 
     (city, county, city_ex, county_ex, mta_ex,
      spdt_ex, spdt2_ex, state_ex, grt_ex, puc_ex) = cr_row
@@ -375,7 +373,13 @@ async def generate_invoice(billing_period_id: int, db: AsyncSession) -> dict:
 
     # Balance block (preview while draft; recomputed from the ledger when the
     # invoice is posted -- see controllers/account_ledger.post_invoice_to_ledger).
-    account_number = await ledger.account_for_esi(db, esi_id, svc_end)
+    # Customer number from the contract active for this service period;
+    # the old lookup only when no active contract covers the period.
+    period_contract = await contract_for_period(db, esi_id, svc_start, svc_end)
+    if period_contract:
+        account_number = (str(period_contract.get('cust_id') or '')).strip() or None
+    else:
+        account_number = await ledger.account_for_esi(db, esi_id, svc_end)
     await ledger.sync_payments(db, esi_id)
     fig = await ledger.preview_bill(db, esi_id, account_number, today, total_amount)
     # Due date: invoice date + the contract's due days (company default 16).

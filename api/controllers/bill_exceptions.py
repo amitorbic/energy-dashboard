@@ -18,8 +18,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # sub's own contract says a different number of due days.
 SUB_DUE_DAYS = "sub_due_days_differ_from_master"
 
+# Two or more active contracts cover the same days of the service period
+# (user, 2026-12-23: hold the bill until enrollment fixes the contracts).
+# The energy charge counts those days once per contract, so it is too high.
+CONTRACT_OVERLAP = "contracts_cover_same_days"
+
 # Exceptions that hold a bill back from posting until approved.
-HOLD = (SUB_DUE_DAYS,)
+HOLD = (SUB_DUE_DAYS, CONTRACT_OVERLAP)
 
 APPROVED = "approved:"
 

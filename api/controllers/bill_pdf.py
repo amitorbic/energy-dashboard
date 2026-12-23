@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from controllers import account_ledger as ledger
 from controllers import late_fee
+from controllers.contract_pick import contract_for_period
 from controllers.invoice_engine import get_invoice, _TAX_LINE_LABELS
 from utils.email_routing import (
     get_tenant_address,
@@ -63,20 +64,9 @@ def _m(v) -> Decimal:
 # Data
 # ---------------------------------------------------------------------------
 
-async def _contract(db: AsyncSession, esi_id: str, on: Optional[date]) -> dict:
-    r = await db.execute(text("""
-        SELECT serial, cust_id, company_name, cust_first_name, cust_last_name,
-               billing_address, billing_city, billing_state, billing_zip,
-               premise_address, premise_address2, premise_city, premise_state, premise_zip,
-               contract_rate, contract_start_date, contract_end_date
-        FROM contract_renewal
-        WHERE premise_id = :esi AND status = 'active'
-        ORDER BY (contract_start_date <= :on AND (contract_end_date IS NULL OR contract_end_date >= :on)) DESC,
-                 contract_start_date DESC, serial DESC
-        LIMIT 1
-    """), {"esi": esi_id, "on": on})
-    m = r.mappings().first()
-    return dict(m) if m else {}
+async def _contract(db: AsyncSession, esi_id: str, svc_start, svc_end) -> dict:
+    """The contract active for this service period (controllers/contract_pick)."""
+    return await contract_for_period(db, esi_id, svc_start, svc_end) or {}
 
 
 async def _period(db: AsyncSession, bp_id: int) -> dict:
@@ -124,7 +114,7 @@ async def bill_data(db: AsyncSession, invoice_id: int) -> dict:
     inv_date = date.fromisoformat(inv["invoice_date"]) if inv["invoice_date"] else date.today()
     period = await _period(db, inv["billing_period_id"])
     charges = await _charges(db, inv["billing_period_id"])
-    contract = await _contract(db, esi, period.get("service_end"))
+    contract = await _contract(db, esi, period.get("service_start"), period.get("service_end"))
     rows = await ledger.account_rows(db, esi, inv["account_number"])
 
     draft = inv["status"] == "draft"

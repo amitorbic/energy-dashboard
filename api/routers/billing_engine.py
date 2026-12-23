@@ -280,7 +280,10 @@ async def review_ready_to_bill(
     limit: int = Query(200, ge=1, le=1000),
     db: AsyncSession = Depends(get_db),
 ):
-    """Billing periods that are safe to approve: has 810, has rate, no expired-contract flag."""
+    """Billing periods in the EDI that are not billed yet: has 810, no
+    expired-contract flag. No single rate is needed (user, 2026-12-23): a
+    period split across contracts has none; the contracts are checked when
+    the bill is generated."""
     rows = await db.execute(text("""
         SELECT bp.id, bp.esi_id, bp.service_start, bp.service_end,
                bp.billing_days, bp.usage_kwh, bp.contract_rate,
@@ -288,7 +291,6 @@ async def review_ready_to_bill(
         FROM billing_periods bp
         WHERE bp.status IN ('draft', 'reviewed')
           AND bp.has_810 = 1
-          AND bp.contract_rate IS NOT NULL
           AND (bp.flags IS NULL OR NOT JSON_CONTAINS(bp.flags, '"expired_contract"'))
         ORDER BY bp.service_end DESC
         LIMIT :limit
