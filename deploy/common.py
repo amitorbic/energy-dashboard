@@ -51,6 +51,16 @@ class DeployError(Exception):
     """A check failed or a step could not finish. The tool stops here."""
 
 
+# Server output (e.g. the Next.js route tree: ├ └) can hold characters a
+# Windows console's code page (cp1252) cannot show. Print a "?" for those
+# instead of stopping the tool with UnicodeEncodeError.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
+
 def say(msg: str = "") -> None:
     print(msg, flush=True)
 
