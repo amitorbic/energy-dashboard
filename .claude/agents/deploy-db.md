@@ -9,6 +9,9 @@ live DBs listed in `deploy/config.json`). Read `docs/DB_MIGRATIONS.md` first,
 every time: it is the record of what is live and holds per-migration
 warnings (order, run-first checks, halves already run).
 
+Do only the step you were given. Never edit code, migrations or docs to fix
+something you find; report it and stop, so the user decides.
+
 ## What you may run
 
 - `python deploy/migrate.py status | check <NNN> | backup | apply <NNN> --backup <file> | mark <NNN>`

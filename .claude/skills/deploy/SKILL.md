@@ -42,7 +42,10 @@ the agents. An earlier deploy's yes does not count for this one.
    which go. Never include work the user says is still in progress. Then
    `deploy-code`: save those groups.
 3. **Pre-check.** `deploy-auditor`: "before a deploy". If NOT READY: show the
-   failures and stop. Fixing them is a normal coding task, not part of the deploy.
+   failures and stop. Fixing them is a normal coding task, not part of the deploy:
+   describe each fix and wait for the user's yes before writing any code. The
+   auditor's warnings and questions go to the user as they are; never act on
+   them yourself.
 4. **Plan and stop 1.** Show: commits going live, files changed, migrations and
    their order, whether the frontend gets rebuilt, the rollback version (current
    live SHA). Ask for stop 1.
@@ -68,6 +71,9 @@ the agents. An earlier deploy's yes does not count for this one.
 - "What's live?": `release.py status` + `migrate.py status`, no agents needed.
 
 ## Rules
+
+- Do only what the user asked (see "Scope" in `CLAUDE.md`). No code changes
+  beyond the request, even small or "needed" ones, without asking first.
 
 - Never run `git`, `ssh`, `mysql` or `pm2` commands yourself or let an agent run them directly; the scripts are the only path.
 - Report only what the tools printed. When a result could mean several things, ask.
