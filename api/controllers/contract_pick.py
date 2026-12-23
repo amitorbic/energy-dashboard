@@ -8,6 +8,8 @@ contract_for_period() picks, among the ESI's active contracts whose dates
 overlap the service period (same overlap test as the energy charge):
   1. the one in force on the service end date (newest start if several),
   2. else the one that starts last within the period.
+The default contract (account_type='default') is the fallback: it is picked
+only when no other active contract overlaps the period (user, 2026-12-23).
 None when no active contract overlaps the period.
 """
 from datetime import date, datetime
@@ -47,11 +49,12 @@ def pick(rows: list, svc_start: date, svc_end: date) -> Optional[dict]:
         if (ov_end - ov_start).days <= 0:
             continue
         in_force = start <= svc_end and (end is None or end >= svc_end)
-        overlapping.append((in_force, start, c.get("serial") or 0, c))
+        real = (c.get("account_type") or "").lower() != "default"
+        overlapping.append((real, in_force, start, c.get("serial") or 0, c))
     if not overlapping:
         return None
-    overlapping.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
-    return overlapping[0][3]
+    overlapping.sort(key=lambda t: (t[0], t[1], t[2], t[3]), reverse=True)
+    return overlapping[0][4]
 
 
 async def contract_for_period(db: AsyncSession, esi_id: str,

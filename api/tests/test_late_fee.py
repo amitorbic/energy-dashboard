@@ -16,7 +16,7 @@ from controllers import invoice_engine as IE
 from controllers import late_fee as LF
 
 TMP_DB = "latefee_test_tmp"
-TABLES = ["invoices", "account_ledger", "contract_renewal", "billing_periods",
+TABLES = ["enrollment_masterroll", "invoices", "account_ledger", "contract_renewal", "billing_periods",
           "billing_period_charges", "payments", "user_log", "invoice_sequence_tracker",
           "gros_tax_rates", "puca_tax_rates", "tax_jurisdiction_rates"]
 E1, E2, E3 = "10443720000000011", "10443720000000012", "10443720000000013"
@@ -74,6 +74,8 @@ def db_session():
                 f"('{E1}', 'C1', 'active', '0.08', '2025-01-01', '12/31/2027', NULL, NULL), "
                 f"('{E2}', 'C2', 'active', '0.08', '2025-01-01', '12/31/2027', 20, 3.00), "
                 f"('{E3}', 'C3', 'active', '0.08', '2025-01-01', '12/31/2027', NULL, 0)"))
+            await c.execute(text("INSERT INTO enrollment_masterroll (batch_no, esi_id, customer_id, status) VALUES "
+                f"('T', '{E1}', 'C1', 'active'), ('T', '{E2}', 'C2', 'active'), ('T', '{E3}', 'C3', 'active')"))
         return eng
 
     try:

@@ -384,32 +384,54 @@ async def _fetch_contract_segments(
     """
     all_cr = await db.execute(text("""
         SELECT contract_rate, other_charge,
-               contract_start_date, contract_end_date, serial
+               contract_start_date, contract_end_date, serial, account_type
         FROM contract_renewal
         WHERE premise_id = :esi_id AND status = 'active'
         ORDER BY contract_start_date
     """), {'esi_id': esi_id})
 
-    segments = []
-    for cr_row in all_cr.fetchall():
-        c_rate_str, c_other, c_start, c_end_str, c_serial = cr_row
-        if c_start is None:
-            continue
-        c_end    = _parse_date(str(c_end_str) if c_end_str else '')
-        ov_start = max(c_start, svc_start)
-        ov_end   = min(c_end if c_end else svc_end, svc_end)
-        seg_days = (ov_end - ov_start).days
-        if seg_days <= 0:
-            continue
-        segments.append({
+    def _seg(c_rate_str, c_other, c_start, c_serial, ov_start, ov_end):
+        return {
             'rate_str': c_rate_str,
             'other':    c_other,
             'c_start':  c_start,
             'ov_start': ov_start,
             'ov_end':   ov_end,
-            'seg_days': seg_days,
+            'seg_days': (ov_end - ov_start).days,
             'serial':   c_serial,
-        })
+        }
+
+    segments, defaults = [], []
+    for cr_row in all_cr.fetchall():
+        c_rate_str, c_other, c_start, c_end_str, c_serial, c_type = cr_row
+        if c_start is None:
+            continue
+        c_end    = _parse_date(str(c_end_str) if c_end_str else '')
+        ov_start = max(c_start, svc_start)
+        ov_end   = min(c_end if c_end else svc_end, svc_end)
+        if (ov_end - ov_start).days <= 0:
+            continue
+        seg = _seg(c_rate_str, c_other, c_start, c_serial, ov_start, ov_end)
+        (defaults if (c_type or '').lower() == 'default' else segments).append(seg)
+
+    # The default contract (account_type='default') is the fallback (user,
+    # 2026-12-23): it bills only the days no other active contract covers.
+    if defaults:
+        covered = sorted((s['ov_start'], s['ov_end']) for s in segments)
+        holes, cur = [], svc_start
+        for a, b in covered:
+            if a > cur:
+                holes.append((cur, a))
+            cur = max(cur, b)
+        if cur < svc_end:
+            holes.append((cur, svc_end))
+        for h_start, h_end in holes:
+            for d in defaults:
+                a, b = max(h_start, d['ov_start']), min(h_end, d['ov_end'])
+                if (b - a).days > 0:
+                    segments.append(_seg(d['rate_str'], d['other'], d['c_start'], d['serial'], a, b))
+                    break
+    segments.sort(key=lambda s: s['ov_start'])
     return segments
 
 

@@ -236,6 +236,14 @@ function UnknownChargesTable({ rows, loading }: { rows: UnknownCharge[]; loading
   );
 }
 
+// Enrollment issues shown on Ready to Bill (user, 2026-12-23).
+const READY_EXCEPTIONS: Record<string, string> = {
+  contract_coverage_gap:
+    "Part of the period has no contract (not even the default contract). Enrollment issue: fix the contracts, then revert the period",
+  contracts_cover_same_days:
+    "Two or more active contracts cover the same days. Enrollment issue: fix the contracts, then revert the period",
+};
+
 function ReadyToBillTable({ rows, loading }: { rows: ReadyToBill[]; loading: boolean }) {
   return (
     <div className="overflow-x-auto">
@@ -249,17 +257,21 @@ function ReadyToBillTable({ rows, loading }: { rows: ReadyToBill[]; loading: boo
             <th className="px-3 py-2.5 text-right font-medium" style={{ color: "var(--ct-text-muted)" }}>Rate (¢/kWh)</th>
             <th className="px-3 py-2.5 text-right font-medium" style={{ color: "var(--ct-text-muted)" }}>Meter Fee ($)</th>
             <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>Status</th>
+            <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>Exceptions</th>
           </tr>
         </thead>
         <tbody className="divide-y" style={{ borderColor: "var(--ct-border-subtle)" }}>
           {loading ? (
-            <EmptyRow cols={7} msg="Loading…" />
+            <EmptyRow cols={8} msg="Loading…" />
           ) : rows.length === 0 ? (
-            <EmptyRow cols={7} msg="No billing periods ready to bill." />
+            <EmptyRow cols={8} msg="No billing periods ready to bill." />
           ) : (
             rows.map((r) => {
               // contract_rate is stored as decimal (e.g. 0.054321) — display as ¢/kWh
               const rateCents = Number(r.contract_rate) * 100;
+              let flags: string[] = [];
+              try { flags = r.flags ? JSON.parse(r.flags) : []; } catch { flags = []; }
+              const exc = flags.filter((f) => f in READY_EXCEPTIONS);
               return (
                 <tr key={r.id} className="transition-colors hover:bg-[var(--ct-surface-hover)]">
                   <td className="px-3 py-2 font-mono" style={{ color: "var(--ct-text-primary)" }}>{r.esi_id}</td>
@@ -271,7 +283,7 @@ function ReadyToBillTable({ rows, loading }: { rows: ReadyToBill[]; loading: boo
                     {fmt(r.usage_kwh, 2)}
                   </td>
                   <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>
-                    {rateCents.toFixed(4)}
+                    {r.contract_rate == null ? (flags.includes("multi_contract_period") ? "split" : "—") : rateCents.toFixed(4)}
                   </td>
                   <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>
                     {r.meter_fee != null ? Number(r.meter_fee).toFixed(2) : "—"}
@@ -285,6 +297,16 @@ function ReadyToBillTable({ rows, loading }: { rows: ReadyToBill[]; loading: boo
                     >
                       {r.status}
                     </span>
+                  </td>
+                  <td className="px-3 py-2">
+                    {exc.length === 0 ? (
+                      <span style={{ color: "var(--ct-text-muted)" }}>—</span>
+                    ) : exc.map((f) => (
+                      <span key={f} title={READY_EXCEPTIONS[f]}
+                        className="inline-flex mr-1 px-1.5 py-0.5 rounded text-xs font-medium bg-red-50 text-red-700 border border-red-200">
+                        {f.replace(/_/g, " ")}
+                      </span>
+                    ))}
                   </td>
                 </tr>
               );

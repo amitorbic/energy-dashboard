@@ -77,6 +77,9 @@ TMP_DB = "ledger_test_tmp"
 MIGRATION = pathlib.Path(__file__).resolve().parents[1] / "migrations" / "077_create_account_ledger.sql"
 
 SCHEMA = [
+    """CREATE TABLE enrollment_masterroll (id INT AUTO_INCREMENT PRIMARY KEY, batch_no VARCHAR(50),
+         esi_id VARCHAR(50), customer_id VARCHAR(10), status VARCHAR(20),
+         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""",
     """CREATE TABLE contract_renewal (id INT AUTO_INCREMENT PRIMARY KEY,
          premise_id VARCHAR(50), cust_id VARCHAR(50), contract_start_date DATE)""",
     """CREATE TABLE payments (id INT AUTO_INCREMENT PRIMARY KEY, esiid VARCHAR(30),
@@ -125,6 +128,9 @@ def db_session():
             await c.execute(text(
                 "INSERT INTO contract_renewal (premise_id, cust_id, contract_start_date) VALUES "
                 f"('{ESI}', 'C100', '2025-01-01'), ('{ESI2}', 'C200', '2025-01-01')"))
+            await c.execute(text(
+                "INSERT INTO enrollment_masterroll (batch_no, esi_id, customer_id, status) VALUES "
+                f"('T', '{ESI}', 'C100', 'active'), ('T', '{ESI2}', 'C200', 'active')"))
         return eng
 
     try:

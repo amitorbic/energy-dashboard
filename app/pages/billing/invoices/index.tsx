@@ -50,8 +50,16 @@ const EXCEPTION_LABELS: Record<string, string> = {
   sub_due_days_differ_from_master:
     "Sub meter's own contract due days differ from its master's (billed on the master's due date)",
   contracts_cover_same_days:
-    "Two or more active contracts cover the same days, so energy is charged more than once. Fix the contracts in enrollment, then revert and bill again",
+    "Two or more active contracts cover the same days, so energy is charged more than once. Cannot be approved: fix the contracts in enrollment, then revert and bill again",
+  no_customer_id:
+    "The ESI ID has no active enrollment with a customer ID. Cannot be approved: fix the enrollment, then revert and bill again",
+  esi_has_two_active_customer_ids:
+    "Error: the ESI ID has two or more active enrollments (customer IDs) at once. Cannot be approved: fix the enrollment, then revert and bill again",
 };
+
+// Exceptions that cannot be approved: the bill must be reverted and the cause fixed.
+const REVERT_ONLY = new Set(["contracts_cover_same_days", "no_customer_id", "esi_has_two_active_customer_ids"]);
+const approvable = (r: { exceptions?: string[] }) => (r.exceptions ?? []).filter((f) => !REVERT_ONLY.has(f));
 
 const STATUS_OPTIONS = [
   { value: "",      label: "All statuses" },
@@ -216,10 +224,10 @@ export default function InvoicesPage() {
   };
 
   // ── approve bill exceptions (one bill or the selected ones) ──────────────
-  const selectedWithExceptions = rows.filter((r) => selectedInvoices.has(r.id) && (r.exceptions?.length ?? 0) > 0);
+  const selectedWithExceptions = rows.filter((r) => selectedInvoices.has(r.id) && approvable(r).length > 0);
 
   const doApprove = async (ids: number[]) => {
-    const flags = Array.from(new Set(rows.filter((r) => ids.includes(r.id)).flatMap((r) => r.exceptions ?? [])));
+    const flags = Array.from(new Set(rows.filter((r) => ids.includes(r.id)).flatMap(approvable)));
     if (!ids.length || !flags.length) return;
     const note = window.prompt(
       `Approve ${flags.length > 1 ? "these exceptions" : "this exception"} on ${ids.length} bill(s)? ` +
@@ -516,12 +524,12 @@ export default function InvoicesPage() {
                             <span
                               key={f}
                               title={EXCEPTION_LABELS[f] ?? f}
-                              className="inline-flex px-1.5 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200"
+                              className={`inline-flex px-1.5 py-0.5 rounded text-xs font-medium border ${REVERT_ONLY.has(f) ? "bg-red-50 text-red-700 border-red-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}
                             >
                               {f.replace(/_/g, " ")}
                             </span>
                           ))}
-                          {admin && r.status === "draft" && (
+                          {admin && r.status === "draft" && approvable(r).length > 0 && (
                             <button
                               onClick={() => doApprove([r.id])}
                               disabled={approveBusy}

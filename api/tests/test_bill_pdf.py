@@ -127,7 +127,7 @@ from routers import invoice_engine as IR
 from fastapi import HTTPException
 
 TMP_DB = "billpdf_test_tmp"
-TABLES = ["invoices", "account_ledger", "contract_renewal", "billing_periods",
+TABLES = ["enrollment_masterroll", "invoices", "account_ledger", "contract_renewal", "billing_periods",
           "billing_period_charges", "payments", "user_log", "invoice_sequence_tracker",
           "gros_tax_rates", "puca_tax_rates", "tax_jurisdiction_rates", "edi_867_usage", "tdsp_contacts"]
 ESI = "10443720000000021"
@@ -175,6 +175,7 @@ def test_bill_data_draft_then_posted(db_session):
             "INSERT INTO contract_renewal (premise_id, cust_id, status, company_name, contract_rate, "
             "contract_start_date, contract_end_date, due_days, late_fee_pct) VALUES "
             f"('{ESI}', 'C9', 'active', 'Test Customer LLC', '0.08', '2025-01-01', '2027-12-31', NULL, NULL)"))
+        await db.execute(text("INSERT INTO enrollment_masterroll (batch_no, esi_id, customer_id, status) VALUES " f"('T', '{ESI}', 'C9', 'active')"))
         await db.execute(text(
             "INSERT INTO billing_periods (id, esi_id, service_start, service_end, billing_days, "
             "usage_kwh, contract_rate, meter_fee, energy_charge, status) VALUES "
@@ -274,6 +275,7 @@ def test_master_bill_data(db_session):
                 "company_name, contract_rate, contract_start_date, contract_end_date) VALUES "
                 "(:e, :c, :t, :m, 'active', 'Test Customer LLC', '0.08', '2025-01-01', '2027-12-31')"),
                 {"e": esi, "c": cid, "t": typ, "m": mst})
+            await db.execute(text("INSERT INTO enrollment_masterroll (batch_no, esi_id, customer_id, status) VALUES (:b, :e, :c, 'active')"), {"b": "T", "e": esi, "c": cid})
             await db.execute(text(
                 "INSERT INTO billing_periods (id, esi_id, service_start, service_end, billing_days, "
                 "usage_kwh, contract_rate, meter_fee, energy_charge, status) VALUES "

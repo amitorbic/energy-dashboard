@@ -123,23 +123,26 @@ def _acct_clause(account_number: Optional[str]) -> str:
     return "account_number = :acct" if account_number else "account_number IS NULL"
 
 
-async def account_for_esi(db: AsyncSession, esi_id: str, on: Optional[date] = None) -> Optional[str]:
-    """Customer number on the contract for this ESI ID (contract_renewal keeps
-    the ESI ID in premise_id). Newest contract started on/before `on` wins;
-    with no such contract, the newest contract at all. None when there is none."""
+async def active_customer_ids(db: AsyncSession, esi_id: str) -> list[str]:
+    """Customer IDs of the ESI ID's active enrollments (status 'active' or
+    'going_final'). Enrolling an ESI ID makes a home for it, and the customer
+    ID names that home; all operations sit under it (user, 2026-12-23). An ESI
+    ID has at most one active home: more than one is an error (red flag). When
+    an ESI ID goes inactive its account closes with its customer ID; enrolling
+    it again gives a new customer ID."""
     r = await db.execute(text("""
-        SELECT cust_id, contract_start_date FROM contract_renewal
-        WHERE premise_id = :esi AND cust_id IS NOT NULL AND cust_id <> ''
-        ORDER BY contract_start_date DESC
+        SELECT DISTINCT customer_id FROM enrollment_masterroll
+        WHERE esi_id = :esi AND status IN ('active', 'going_final')
+          AND customer_id IS NOT NULL AND customer_id <> ''
     """), {"esi": esi_id})
-    rows = r.fetchall()
-    if not rows:
-        return None
-    if on:
-        for cust, start in rows:
-            if start is None or start <= on:
-                return str(cust).strip()
-    return str(rows[0][0]).strip()
+    return [str(x[0]).strip() for x in r.fetchall()]
+
+
+async def account_for_esi(db: AsyncSession, esi_id: str, on: Optional[date] = None) -> Optional[str]:
+    """Customer ID of the ESI ID's one active home. None when it has none, or
+    more than one (an error: never guess). `on` is kept for callers; not used."""
+    ids = await active_customer_ids(db, esi_id)
+    return ids[0] if len(ids) == 1 else None
 
 
 async def account_rows(db: AsyncSession, esi_id: str, account_number: Optional[str]) -> list[dict]:

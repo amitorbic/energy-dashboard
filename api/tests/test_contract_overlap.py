@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 
 from controllers.billing_engine import _compute_energy_from_segments
-from controllers.bill_exceptions import CONTRACT_OVERLAP, HOLD
+from controllers.bill_exceptions import CONTRACT_OVERLAP, HOLD, REVERT_ONLY
 
 
 def seg(rate, a, b):
@@ -30,4 +30,4 @@ def test_same_days_on_two_contracts_hold_the_bill():
     m = _compute_energy_from_segments(
         [seg("0.062", date(2026, 11, 1), date(2026, 12, 1)), seg("0.09", date(2026, 11, 1), date(2026, 12, 1))],
         30, Decimal("1200"))
-    assert CONTRACT_OVERLAP in m["flags"] and CONTRACT_OVERLAP in HOLD
+    assert CONTRACT_OVERLAP in m["flags"] and CONTRACT_OVERLAP in HOLD and CONTRACT_OVERLAP in REVERT_ONLY

@@ -37,3 +37,10 @@ def test_no_overlapping_contract_gives_none():
 
 def test_iso_text_end_date_is_read():
     assert pick([c(1, "2026-01-01", "2026-12-31")], *NOV)["serial"] == 1
+
+
+def test_default_contract_only_when_no_other_contract_covers():
+    real = {"serial": 1, "contract_start_date": date(2026, 1, 1), "contract_end_date": "12/31/2026", "account_type": None}
+    default = {"serial": 2, "contract_start_date": date(2026, 1, 1), "contract_end_date": "01/01/2056", "account_type": "default"}
+    assert pick([real, default], date(2026, 11, 1), date(2026, 12, 1))["serial"] == 1
+    assert pick([real, default], date(2027, 2, 1), date(2027, 3, 1))["serial"] == 2

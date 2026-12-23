@@ -143,7 +143,9 @@ async def _post_one(db: AsyncSession, invoice_id: int, posted_by: str = "system"
     if held:
         raise HTTPException(
             status_code=409,
-            detail=f"Cannot post invoice: open exception(s) {held}. Approve them, or revert the bill and fix the cause.",
+            detail=(f"Cannot post invoice: open exception(s) {held}. Revert the bill and fix the cause."
+                    if any(f in bill_exceptions.REVERT_ONLY for f in held) else
+                    f"Cannot post invoice: open exception(s) {held}. Approve them, or revert the bill and fix the cause."),
         )
 
     # Write the invoice into the account ledger and fix its balance block

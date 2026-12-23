@@ -23,8 +23,20 @@ SUB_DUE_DAYS = "sub_due_days_differ_from_master"
 # The energy charge counts those days once per contract, so it is too high.
 CONTRACT_OVERLAP = "contracts_cover_same_days"
 
+# The ESI ID has no active enrollment with a customer ID. The customer ID is
+# never blank (user, 2026-12-23): enrollment issue, fix it, then revert.
+NO_CUSTOMER_ID = "no_customer_id"
+
+# The ESI ID has two or more active enrollments (homes) at once. Never
+# possible (user, 2026-12-23): a big error, red-flagged, revert only.
+ESI_ENROLLED_TWICE = "esi_has_two_active_customer_ids"
+
 # Exceptions that hold a bill back from posting until approved.
-HOLD = (SUB_DUE_DAYS, CONTRACT_OVERLAP)
+HOLD = (SUB_DUE_DAYS, CONTRACT_OVERLAP, NO_CUSTOMER_ID, ESI_ENROLLED_TWICE)
+
+# Held exceptions that cannot be approved: the bill must be reverted and the
+# cause fixed (user, 2026-12-23: contracts must never cover the same days).
+REVERT_ONLY = (CONTRACT_OVERLAP, NO_CUSTOMER_ID, ESI_ENROLLED_TWICE)
 
 APPROVED = "approved:"
 
@@ -52,6 +64,8 @@ async def approve(db: AsyncSession, invoice_id: int, flag: str, user: dict, note
     """Approve one exception on one draft bill, and log who did it."""
     if flag not in HOLD:
         raise BillExceptionError(f"'{flag}' is not an exception that can be approved")
+    if flag in REVERT_ONLY:
+        raise BillExceptionError(f"'{flag}' cannot be approved: revert the bill, fix the cause, and bill again")
     row = await period_flags(db, invoice_id)
     if not row:
         raise BillExceptionError(f"Invoice {invoice_id} not found")
