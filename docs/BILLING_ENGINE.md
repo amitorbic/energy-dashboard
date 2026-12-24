@@ -287,9 +287,9 @@ no real integration code exists.)
 
 Distinct from TDSP pass-through charges — these are REP-calculated
 supplemental charges (some products, e.g. non-bundled/passthrough rate
-plans, need them; bundled all-inclusive rate plans don't use them at all —
-`product_type`/bundled-vs-unbundled classification is a **planned future
-column on `contract_renewal`, not yet built**).
+plans, need them; bundled all-inclusive rate plans normally don't use them. The contract's
+`bundled` flag (migration 085) does not remove addons: one attached to a
+bundled contract is still charged).
 
 **`addon_charge_types`** — admin-only catalog (`require_admin` gated).
 `code` is **immutable after creation** — `PUT` endpoint strips any `code`
@@ -518,16 +518,17 @@ a new `/admin/` namespace — none existed before this project).
 
 ## 5. Open Items (not yet built)
 
-1. **Enrollment-time workflow** — nothing currently captures
-   `premise_county` or sets `*_tax_exempt` flags when a NEW customer
-   enrolls. The county-population work done so far is a one-time backfill
+1. **Enrollment-time workflow** — `premise_county` is captured at
+   enrollment (built locally 2026-12-23, not live); the `*_tax_exempt`
+   flags are still not set when a NEW customer enrolls. The earlier county-population work done so far is a one-time backfill
    of existing contract rows only.
-2. **Bundled vs. non-bundled product classification** — discussed,
-   planned as a new column on `contract_renewal`, not yet built. Until it
-   exists, all billing assumes the non-bundled/passthrough model (TDSP
-   charges itemized separately) — matches every real bill reconciled so
-   far, but bundled (all-inclusive, EDI-ignoring) products aren't
-   supported yet.
+2. **Bundled vs. non-bundled product classification** — **built
+   locally 2026-12-23, not live** (`contract_renewal.bundled`, migration
+   085). A period covered only by bundled contracts carries the flag
+   `bundled_contract` and gets no TDSP charges; its 810 is still linked and
+   still waited for. A period with both kinds charges TDSP in full and is
+   held as `bundled_and_non_bundled_contracts` until someone approves it.
+   The flat meter fee and attached addons are charged as on the contract.
 3. **Address-level geocode integration (GISSS files)** — identified as
    the long-term fix for city-name jurisdiction ambiguity, requires an
    API key registration (business details, not yet completed), not yet

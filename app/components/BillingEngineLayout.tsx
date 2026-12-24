@@ -8,6 +8,7 @@ const LINKS = [
   { label: "Billing Periods",  href: "/billing/periods" },
   { label: "Charge Mappings",  href: "/billing/charge-mappings" },
   { label: "Invoices",         href: "/billing/invoices" },
+  { label: "Delivery",         href: "/billing/delivery" },
   { label: "Revert",           href: "/billing/revert" },
   { label: "Unpost",           href: "/billing/unpost" },
 ];

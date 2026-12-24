@@ -55,6 +55,8 @@ const EXCEPTION_LABELS: Record<string, string> = {
     "The ESI ID has no active enrollment with a customer ID. Cannot be approved: fix the enrollment, then revert and bill again",
   esi_has_two_active_customer_ids:
     "Error: the ESI ID has two or more active enrollments (customer IDs) at once. Cannot be approved: fix the enrollment, then revert and bill again",
+  bundled_and_non_bundled_contracts:
+    "The period has a bundled and a non-bundled contract. The TDSP charges are billed in full; approve only if that is right for this customer",
 };
 
 // Exceptions that cannot be approved: the bill must be reverted and the cause fixed.
