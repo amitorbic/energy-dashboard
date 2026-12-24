@@ -375,12 +375,17 @@ async def generate_invoice(billing_period_id: int, db: AsyncSession) -> dict:
     # invoice is posted -- see controllers/account_ledger.post_invoice_to_ledger).
     # Customer ID: names the ESI ID's one active home, made at enrollment; not
     # part of any contract (user, 2026-12-23). None, or two active homes on
-    # one ESI ID, holds the bill as an enrollment error (revert only).
+    # one ESI ID, holds the bill as an enrollment error (revert only). One
+    # going-final + one active home: the bill's service period picks the home.
     cust_ids = await ledger.active_customer_ids(db, esi_id)
     account_number = cust_ids[0] if len(cust_ids) == 1 else None
+    if len(cust_ids) > 1:
+        account_number = await ledger.customer_id_for_period(db, esi_id, svc_start, svc_end)
+        if await ledger.going_final_without_end(db, esi_id):
+            await _add_billing_period_flag(db, bp_id, bill_exceptions.GOING_FINAL_NO_END)
     if not cust_ids:
         await _add_billing_period_flag(db, bp_id, bill_exceptions.NO_CUSTOMER_ID)
-    elif len(cust_ids) > 1:
+    elif account_number is None:
         await _add_billing_period_flag(db, bp_id, bill_exceptions.ESI_ENROLLED_TWICE)
     await ledger.sync_payments(db, esi_id)
     fig = await ledger.preview_bill(db, esi_id, account_number, today, total_amount)

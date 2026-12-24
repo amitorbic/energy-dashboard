@@ -365,7 +365,8 @@ async def review_ready_to_generate(
                     SELECT 1 FROM billing_periods p2
                     WHERE p2.esi_id = bp.esi_id AND p2.id <> bp.id
                       AND p2.status IN {_NOT_BILLED}
-                      AND p2.service_start < bp.service_start)          AS prior_unbilled
+                      AND p2.service_start < bp.service_start)          AS prior_unbilled,
+               u.purpose
         FROM billing_periods bp
         JOIN edi_867_usage u ON u.id = bp.edi_867_id
         JOIN edi_files f ON f.id = u.edi_file_id
@@ -373,6 +374,11 @@ async def review_ready_to_generate(
           AND f.file_date BETWEEN :d_from AND :d_to
         ORDER BY bp.service_end DESC, bp.id DESC
     """), {"d_from": d_from, "d_to": d_to})).fetchall()
+
+    from controllers import prebill_exceptions
+    extra = await prebill_exceptions.exceptions_for(db, [
+        {"id": r[0], "esi_id": r[1], "service_start": r[2], "service_end": r[3], "usage_kwh": r[5],
+         "has_810": r[6], "purpose": r[14], "first_bill": r[12], "final_bill": r[11]} for r in rows])
 
     counts: dict = {}
     picked = []
@@ -387,6 +393,7 @@ async def review_ready_to_generate(
             exc.append("final_bill")
         if r[13]:
             exc.append("prior_usage_not_billed")
+        exc += [e for e in extra.get(r[0], []) if e not in exc]
         for e in exc:
             counts[e] = counts.get(e, 0) + 1
         if not exc:
@@ -398,7 +405,8 @@ async def review_ready_to_generate(
                 "created_at": r[9], "received": r[10], "exceptions": exc,
             })
     return {"rows": picked[:limit], "total": len(picked), "all": len(rows), "counts": counts,
-            "cant_generate": list(_CANT_GENERATE), "date_from": d_from, "date_to": d_to}
+            "cant_generate": list(_CANT_GENERATE),
+            "open": list(prebill_exceptions.OPEN), "date_from": d_from, "date_to": d_to}
 
 
 @router.get("/review/810-without-867")

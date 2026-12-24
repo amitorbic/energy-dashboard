@@ -138,11 +138,75 @@ async def active_customer_ids(db: AsyncSession, esi_id: str) -> list[str]:
     return [str(x[0]).strip() for x in r.fetchall()]
 
 
+def _day(v):
+    return v.date() if isinstance(v, datetime) else v
+
+
+async def _two_homes(db: AsyncSession, esi_id: str) -> Optional[list[dict]]:
+    """The ESI ID's going-final and active homes, when it has exactly one of
+    each (Assignment, move-out, switch); otherwise None."""
+    r = await db.execute(text("""
+        SELECT customer_id, status, service_start, service_end FROM enrollment_masterroll
+        WHERE esi_id = :esi AND status IN ('active', 'going_final')
+          AND customer_id IS NOT NULL AND customer_id <> ''
+    """), {"esi": esi_id})
+    homes = [dict(m) for m in r.mappings().all()]
+    if sorted(h["status"] for h in homes) != ["active", "going_final"]:
+        return None
+    for h in homes:
+        h["customer_id"] = str(h["customer_id"]).strip()
+        h["service_start"], h["service_end"] = _day(h["service_start"]), _day(h["service_end"])
+    return homes
+
+
+async def customer_id_for_period(db: AsyncSession, esi_id: str,
+                                 start: date, end: date) -> Optional[str]:
+    """Customer ID of the home a bill's service period belongs to, when the ESI
+    ID has one going-final and one active home. A home fits when its
+    service_start is on or before the period start and its service_end (blank =
+    still running; a blank end on the going-final home is flagged on the bill)
+    is on or after the period end. Only one home may fit; both or neither gives
+    None, and the bill is held (user, 2026-12-24)."""
+    homes = await _two_homes(db, esi_id)
+    if not homes:
+        return None
+    fits = [h["customer_id"] for h in homes
+            if (h["service_start"] is None or h["service_start"] <= start)
+            and (h["service_end"] is None or h["service_end"] >= end)]
+    return fits[0] if len(fits) == 1 else None
+
+
+async def going_final_without_end(db: AsyncSession, esi_id: str) -> bool:
+    """The ESI ID has one going-final and one active home, and the going-final
+    home's service_end is blank (user, 2026-12-24: flag it)."""
+    homes = await _two_homes(db, esi_id)
+    return bool(homes) and any(h["status"] == "going_final" and h["service_end"] is None for h in homes)
+
+
+async def _customer_id_on(db: AsyncSession, esi_id: str, on: date) -> Optional[str]:
+    """One going-final + one active home: the home whose service covers the day
+    `on` (from service_start, up to but not including service_end; blank =
+    still running). None when both or neither cover it."""
+    homes = await _two_homes(db, esi_id)
+    if not homes:
+        return None
+    fits = [h["customer_id"] for h in homes
+            if (h["service_start"] is None or h["service_start"] <= on)
+            and (h["service_end"] is None or on < h["service_end"])]
+    return fits[0] if len(fits) == 1 else None
+
+
 async def account_for_esi(db: AsyncSession, esi_id: str, on: Optional[date] = None) -> Optional[str]:
-    """Customer ID of the ESI ID's one active home. None when it has none, or
-    more than one (an error: never guess). `on` is kept for callers; not used."""
+    """Customer ID of the ESI ID's one active home. With one going-final and
+    one active home, the home whose service covers the day `on` (default
+    today): everything goes on its own customer ID (user, 2026-12-24). None
+    when it has no home, or it can't be told (never guess)."""
     ids = await active_customer_ids(db, esi_id)
-    return ids[0] if len(ids) == 1 else None
+    if len(ids) == 1:
+        return ids[0]
+    if len(ids) > 1:
+        return await _customer_id_on(db, esi_id, on or date.today())
+    return None
 
 
 async def account_rows(db: AsyncSession, esi_id: str, account_number: Optional[str]) -> list[dict]:
@@ -455,7 +519,16 @@ async def sync_payments(db: AsyncSession, esi_id: Optional[str] = None) -> dict:
             skipped_status["no ESI ID"] = skipped_status.get("no ESI ID", 0) + 1
             continue
         posted_on = p["received_date"] or p["payment_date"]
-        acct = await account_for_esi(db, p["esiid"], posted_on) or (p["account_number"] or None)
+        # The payment's own customer ID when it is one of the ESI ID's homes.
+        # With two homes (going final + active) a payment naming neither is
+        # never guessed: it is copied with no customer ID. Flagging payments
+        # with no customer ID is the payment module's job (user, 2026-12-24).
+        own = str(p["account_number"] or "").strip()
+        homes = await active_customer_ids(db, p["esiid"])
+        if len(homes) > 1:
+            acct = own if own in homes else None
+        else:
+            acct = await account_for_esi(db, p["esiid"], posted_on) or (own or None)
         src = "manual" if str(p["source"]) == "MANUAL" else "system"
         if not p["has_pay"]:
             await insert_entry(

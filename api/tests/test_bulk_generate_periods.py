@@ -127,7 +127,7 @@ def test_ready_to_generate_and_unknown_lists():
                     await c.execute(text(f"DROP DATABASE IF EXISTS {TMP_DB}"))
                     await c.execute(text(f"CREATE DATABASE {TMP_DB}"))
                     for t in ("billing_periods", "edi_867_usage", "edi_files", "edi_810_line_items",
-                              "enrollment_masterroll", "invoices"):
+                              "enrollment_masterroll", "invoices", "contract_renewal"):
                         await c.execute(text(f"CREATE TABLE {TMP_DB}.{t} LIKE {_DEFAULT_DB}.{t}"))
             except Exception as e:
                 return f"local database not ready: {e}"
@@ -137,6 +137,12 @@ def test_ready_to_generate_and_unknown_lists():
                 q = lambda sql, **p: db.execute(text(sql), p)
                 await q("INSERT INTO edi_files (id, interchange_control, edi_type, file_date, status)"
                         " VALUES (1, 'X1', '867', :d, 'ok'), (2, 'X2', '867', :o, 'ok'), (3, 'X3', '810', :d, 'ok')", d=recent, o=old)
+                # Contracts and complete homes, so only the exceptions this test is about show
+                # (the rest are in test_prebill_exceptions below).
+                await q("INSERT INTO contract_renewal (serial, premise_id, status, account_type, contract_start_date,"
+                        " contract_end_date) VALUES (1, 'A', 'active', 'standalone', '2025-01-01', '12/31/2027'),"
+                        " (2, 'B', 'active', 'standalone', '2025-01-01', '12/31/2027'),"
+                        " (3, 'D', 'active', 'standalone', '2025-01-01', '12/31/2027')")
                 # ESI A: billed before for C1 (period 1 invoiced), now period 2 (ORIGINAL)
                 #        and period 3 (later, 810 waiting); period 2 is prior to 3
                 # ESI B: home going final, period 4 ORIGINAL_FINAL usage, never billed
@@ -159,11 +165,12 @@ def test_ready_to_generate_and_unknown_lists():
                 await q("INSERT INTO enrollment_masterroll (esi_id, customer_id, status) VALUES"
                         " ('A', 'C1', 'active'), ('B', 'C2', 'going_final'), ('D', 'C4', 'active'),"
                         " ('E', 'C5', 'active'), ('F', 'C6', 'closed')")
+                await q("UPDATE enrollment_masterroll SET load_profile = 'BUSLOLF_NCENT_IDR_WS_NOTOU'")
                 await q("INSERT INTO invoices (invoice_number, billing_period_id, esi_id, account_number, status)"
                         " VALUES ('B1', 1, 'A', 'C1', 'posted'), ('B9', 99, 'D', 'OLDCUST', 'posted')")
                 await q("INSERT INTO edi_810_line_items (edi_file_id, esi_id, document_tracking_number,"
-                        " charge_amount, status) VALUES (3, 'G', 'T1', 10, 'mapped'), (3, 'G', 'T1', 5, 'mapped'),"
-                        " (3, 'A', 'T2', 7, 'mapped')")
+                        " charge_amount, status, charge_rate) VALUES (3, 'G', 'T1', 10, 'mapped', 1), (3, 'G', 'T1', 5, 'mapped', 1),"
+                        " (3, 'A', 'T2', 7, 'mapped', 1)")
                 await q("UPDATE edi_810_line_items SET billing_period_id = 2 WHERE document_tracking_number = 'T2'")
                 await db.commit()
 
@@ -177,6 +184,7 @@ def test_ready_to_generate_and_unknown_lists():
                 assert out["counts"] == {"none": 1, "waiting_for_810": 1, "prior_usage_not_billed": 1,
                                          "first_bill": 2, "final_bill": 1, "contract_coverage_gap": 1}
                 assert "waiting_for_810" in out["cant_generate"]
+                assert "usage_not_processed" in out["open"] and "missing_mcpe_rates" not in out["open"]
 
                 f = await R.review_ready_to_generate(None, None, "first_bill", 1, db)
                 assert f["total"] == 2 and len(f["rows"]) == 1 and f["counts"] == out["counts"]
@@ -196,6 +204,113 @@ def test_ready_to_generate_and_unknown_lists():
                 n = await R.review_no_transactions(5, 500, db)
                 assert [r["esi_id"] for r in n["rows"]] == ["E", "A", "B", "D"]
                 assert n["rows"][1]["days_since"] == 10
+        finally:
+            if eng:
+                await eng.dispose()
+            try:
+                async with admin.begin() as c:
+                    await c.execute(text(f"DROP DATABASE IF EXISTS {TMP_DB}"))
+            except Exception:
+                pass
+            await admin.dispose()
+
+    skip = asyncio.run(go())
+    if skip:
+        pytest.skip(skip)
+
+
+def test_prebill_exceptions():
+    """The old system's before-billing exceptions (user, 2026-12-24), one ESI ID
+    per group of checks."""
+    from datetime import date
+    from sqlalchemy.ext.asyncio import AsyncSession
+    from utils.database import _DEFAULT_DB, get_engine_for_db
+    from controllers import prebill_exceptions as X
+
+    async def go():
+        admin = get_engine_for_db(_DEFAULT_DB)
+        eng = None
+        try:
+            try:
+                async with admin.begin() as c:
+                    await c.execute(text(f"DROP DATABASE IF EXISTS {TMP_DB}"))
+                    await c.execute(text(f"CREATE DATABASE {TMP_DB}"))
+                    for t in ("billing_periods", "edi_810_line_items", "enrollment_masterroll", "contract_renewal",
+                              "ercot_rtm_settlement_prices", "ercot_dam_settlement_prices"):
+                        await c.execute(text(f"CREATE TABLE {TMP_DB}.{t} LIKE {_DEFAULT_DB}.{t}"))
+            except Exception as e:
+                return f"local database not ready: {e}"
+            eng = get_engine_for_db(TMP_DB)
+            async with AsyncSession(eng, expire_on_commit=False) as db:
+                await db.execute(text("SET SESSION sql_mode=''"))
+                q = lambda sql, **p: db.execute(text(sql), p)
+                # P: Jan 100 kWh billed, Feb 130 kWh (+30%); the 810's kWh line says 120 and a
+                #    charge line has no rate; the contract starts 10 Feb, default fills the rest;
+                #    home active with no load profile.
+                # Q: 0 kWh; the 810 has no usage or rates, sent twice; no contract; home pending;
+                #    the 867 is final but the home isn't going final.
+                # R: Jan draft while Mar is already billed; contract ends 15 Jan; home going final
+                #    with a regular 867, its start and end differ from the period's.
+                # S: no home at all.
+                # T: LMP contract, zone NCENT -> LZ_NORTH, prices 1 Feb - 10 Mar: Feb full, Mar partial.
+                # U: LMP contract, zone COAST -> LZ_HOUSTON, no prices at all.
+                bps = [(1, "P", "2026-01-01", "2026-02-01", 100, "invoiced"), (2, "P", "2026-02-01", "2026-03-01", 130, "draft"),
+                       (3, "Q", "2026-02-01", "2026-03-01", 0, "draft"),
+                       (4, "R", "2026-01-01", "2026-02-01", 50, "draft"), (5, "R", "2026-03-01", "2026-04-01", 50, "invoiced"),
+                       (6, "S", "2026-02-01", "2026-03-01", 50, "draft"),
+                       (7, "T", "2026-02-01", "2026-03-01", 50, "draft"), (8, "T", "2026-03-01", "2026-04-01", 50, "draft"),
+                       (9, "U", "2026-02-01", "2026-03-01", 50, "draft")]
+                for i, e, a, b, u, st in bps:
+                    await q("INSERT INTO billing_periods (id, esi_id, service_start, service_end, usage_kwh, status, has_810)"
+                            " VALUES (:i, :e, :a, :b, :u, :st, 1)", i=i, e=e, a=a, b=b, u=u, st=st)
+                lines = [(2, "P", "T1", "KH", 120, 0.05), (2, "P", "T1", "EA", 1, 0),
+                         (3, "Q", "T2", "KH", 0, 0), (3, "Q", "T3", "KH", 0, 0)]
+                for bp, e, t, unit, qty, rate in lines:
+                    await q("INSERT INTO edi_810_line_items (esi_id, document_tracking_number, service_start, service_end,"
+                            " charge_unit, charge_quantity, charge_rate, billing_period_id, status)"
+                            " SELECT :e, :t, service_start, service_end, :u, :qty, :r, id, 'mapped' FROM billing_periods"
+                            " WHERE id = :bp", e=e, t=t, u=unit, qty=qty, r=rate, bp=bp)
+                await q("INSERT INTO contract_renewal (serial, premise_id, status, account_type, contract_start_date,"
+                        " contract_end_date) VALUES (1, 'P', 'active', 'standalone', '2026-02-10', '12/31/2027'),"
+                        " (2, 'P', 'active', 'default', '2020-01-01', ''),"
+                        " (3, 'R', 'active', 'standalone', '2025-01-01', '01/15/2026'),"
+                        " (4, 'S', 'active', 'standalone', '2025-01-01', '12/31/2027')")
+                await q("INSERT INTO contract_renewal (serial, premise_id, status, account_type, contract_type,"
+                        " load_profile, contract_start_date, contract_end_date) VALUES"
+                        " (5, 'T', 'active', 'standalone', 'LMP', 'BUSLOLF_NCENT_IDR_WS_NOTOU', '2025-01-01', '12/31/2027'),"
+                        " (6, 'U', 'active', 'standalone', 'LMP', 'BUSLOLF_COAST_IDR_WS_NOTOU', '2025-01-01', '12/31/2027')")
+                for n in range(38):                     # 1 Feb .. 10 Mar 2026, one price a day in each table
+                    for t, col in (("ercot_rtm_settlement_prices", "interval_ending"), ("ercot_dam_settlement_prices", "hour_ending")):
+                        await q(f"INSERT INTO {t} (operating_date, {col}, settlement_point, price)"
+                                f" VALUES (DATE_ADD('2026-02-01', INTERVAL :n DAY), 1, 'LZ_NORTH', 20)", n=n)
+                await q("INSERT INTO enrollment_masterroll (esi_id, customer_id, status, load_profile, lmp,"
+                        " service_start, service_end) VALUES ('P', 'C1', 'active', '', 0, NULL, NULL),"
+                        " ('Q', 'C2', 'pending', 'BUS', 'LZ_NORTH', NULL, NULL),"
+                        " ('R', 'C3', 'going_final', 'BUSLOLF_COAST_IDR_WS_NOTOU', 0, '2025-12-15', '2026-01-20'),"
+                        " ('T', 'C4', 'active', 'BUSLOLF_NCENT_IDR_WS_NOTOU', 1, NULL, NULL),"
+                        " ('U', 'C5', 'active', 'BUSLOLF_COAST_IDR_WS_NOTOU', 1, NULL, NULL)")
+                await db.commit()
+
+                p = lambda i, e, a, b, u, pur="ORIGINAL", first=False, final=False: {
+                    "id": i, "esi_id": e, "service_start": date.fromisoformat(a), "service_end": date.fromisoformat(b),
+                    "usage_kwh": u, "has_810": 1, "purpose": pur, "first_bill": first, "final_bill": final}
+                out = await X.exceptions_for(db, [
+                    p(2, "P", "2026-02-01", "2026-03-01", 130),
+                    p(3, "Q", "2026-02-01", "2026-03-01", 0, "ORIGINAL_FINAL"),
+                    p(4, "R", "2026-01-01", "2026-02-01", 50, first=True, final=True),
+                    p(6, "S", "2026-02-01", "2026-03-01", 50),
+                    p(7, "T", "2026-02-01", "2026-03-01", 50), p(8, "T", "2026-03-01", "2026-04-01", 50),
+                    p(9, "U", "2026-02-01", "2026-03-01", 50)])
+                assert out[2] == [X.USAGE_VARIATION, X.RATED_USAGE_DIFFERS, X.MISSING_810_RATES,
+                                  X.CONTRACT_STARTS_LATE, X.NEW_CONTRACT, X.DEFAULT_CONTRACT, X.MISSING_PROFILE_ZONE]
+                assert out[3] == [X.ZERO_USAGE, X.NOT_RATED, X.DUPLICATE_TRANSACTIONS, X.NO_CONTRACT,
+                                  X.NOT_YET_ACTIVE, X.FINAL_NOT_GOING_FINAL]
+                assert out[4] == [X.NEXT_ALREADY_BILLED, X.CONTRACT_ENDS_EARLY, X.GOING_FINAL_REGULAR,
+                                  X.START_NOT_ALIGNED, X.END_NOT_ALIGNED]
+                assert out[6] == [X.INACTIVE]
+                assert out[7] == [] and out[8] == [X.PARTIAL_MCPE] and out[9] == [X.MISSING_MCPE]
+                assert X.load_zone("RESLOWR_FWEST_NIDR_WS_NOTOU") == "LZ_WEST" and X.load_zone("BUS") is None
+                assert await X.exceptions_for(db, []) == {}
         finally:
             if eng:
                 await eng.dispose()

@@ -31,6 +31,11 @@ NO_CUSTOMER_ID = "no_customer_id"
 # possible (user, 2026-12-23): a big error, red-flagged, revert only.
 ESI_ENROLLED_TWICE = "esi_has_two_active_customer_ids"
 
+# Not a hold, only a flag: the ESI ID has a going-final and an active home and
+# the going-final home has no service end saved, so it is taken as still
+# running (user, 2026-12-24: flag it).
+GOING_FINAL_NO_END = "going_final_home_has_no_end_date"
+
 # Not an exception, only a mark: every contract of the period is bundled, so
 # the TDSP's charges are in the contract rate and are not billed again.
 BUNDLED = "bundled_contract"

@@ -51,6 +51,7 @@ interface ReadyData {
   all: number;
   counts: Record<string, number>;
   cant_generate: string[];
+  open: string[];
   date_from: string;
   date_to: string;
 }
@@ -364,6 +365,28 @@ const EXCEPTIONS: Record<string, string> = {
   bundled_and_non_bundled_contracts:
     "A bundled and a non-bundled contract: the TDSP's charges are billed in full and the bill is held at posting for a decision",
   addon_rate_missing: "An add-on of the contract has no rate",
+  usage_variation_over_20pct: "Usage differs by more than 20% from the previous period's",
+  usage_and_rated_usage_differ: "The usage in the 810 is not the same as the usage in the 867",
+  not_rated: "The 810 is in but has no usage or rates",
+  missing_idr_usage_rates: "A charge line of the 810 has a quantity but no rate",
+  duplicate_transactions: "The 810 for this ESI ID and period was received more than once (a resent 867 is dropped at upload)",
+  zero_usage: "The 867's usage is 0",
+  next_service_already_billed: "A later period of this ESI ID is already billed (a flag for now)",
+  no_contract_available: "The ESI ID has no active contract at all",
+  contract_starts_after_service_start: "The contract starts after the period starts",
+  contract_ends_before_service_end: "The contract ends before the period ends",
+  new_contract_starts: "A new contract starts inside the period",
+  default_contract_used: "Some days have no contract and are billed on the default contract",
+  inactive_account: "The ESI ID has no active or going-final home",
+  customer_not_yet_active: "The ESI ID's home is still pending or submitted",
+  final_867_home_not_going_final: "The 867 is ORIGINAL_FINAL but the home is not set to going final",
+  going_final_with_regular_867: "The home is going final but the 867 is a regular ORIGINAL",
+  missing_load_profile_or_zone: "The home's load profile is blank, or its zone (the second part, e.g. NCENT) isn't a known one",
+  going_final_home_has_no_end_date: "The ESI ID has a going-final and an active home, and the going-final home has no service end saved, so it is taken as still running",
+  missing_mcpe_rates: "MCPE (LMP) contract, and its zone has no real-time and day-ahead prices for the period",
+  missing_partial_mcpe_rates: "MCPE (LMP) contract, and its zone has real-time and day-ahead prices for only some days of the period",
+  service_start_not_customer_start: "First bill: the period's start isn't the home's service start",
+  service_end_not_customer_end: "Final bill: the period's end isn't the home's service end",
 };
 const LABELS: Record<string, string> = {
   waiting_for_810: "Waiting for 810",
@@ -371,6 +394,37 @@ const LABELS: Record<string, string> = {
   final_bill: "Final bill",
   prior_usage_not_billed: "Previous usage not billed",
   multi_contract_period: "More than one contract",
+  usage_variation_over_20pct: "> 20% variation in usage",
+  usage_and_rated_usage_differ: "Usage and rated usage different",
+  not_rated: "Not rated",
+  missing_idr_usage_rates: "Missing IDR usage rates",
+  duplicate_transactions: "Duplicate transactions",
+  zero_usage: "Zero usage",
+  next_service_already_billed: "Next service already billed",
+  no_contract_available: "No contract available",
+  contract_starts_after_service_start: "Contract starts after service start",
+  contract_ends_before_service_end: "Contract ends before service end",
+  new_contract_starts: "New contract starts",
+  default_contract_used: "Default contract used",
+  inactive_account: "Inactive account",
+  customer_not_yet_active: "Customer not yet active",
+  final_867_home_not_going_final: "Final 867, home not going final",
+  going_final_with_regular_867: "Going final with regular 867",
+  missing_load_profile_or_zone: "Missing load profile or zone",
+  service_start_not_customer_start: "Start not customer start",
+  service_end_not_customer_end: "End not customer end",
+  previous_service_usage_will_be_billed: "Previous service usage will be billed",
+  previous_autopay_not_drafted: "Previous ACH/card not drafted",
+  usage_not_processed: "Usage not processed",
+  service_cycle_id_mismatch: "Service cycle ID mismatch",
+  missing_settlement_charges: "Missing settlement charges",
+  going_final_home_has_no_end_date: "Going final, no end date",
+  missing_mcpe_rates: "Missing MCPE rates",
+  missing_partial_mcpe_rates: "Missing partial MCPE rates",
+  master_sub_setup_mismatch: "Master/sub setup mismatch",
+  master_sub_not_same_date: "Master and sub not same date",
+  interval_usage_not_loaded: "Interval usage not loaded",
+  previous_t0_charges_will_be_billed: "Previous T0 charges will be billed",
 };
 // Filter order after the can't-generate ones; anything else follows by count.
 const ORDER = ["first_bill", "final_bill", "prior_usage_not_billed", "multi_contract_period"];
@@ -423,8 +477,11 @@ function ReadyToGenerate({ data, filter, onFilter, loading, onRefresh }: {
   const CANT_GENERATE = new Set(data?.cant_generate ?? []);
   // Counts cover every period in the date range (worked out on the server).
   const rank = (f: string) => CANT_GENERATE.has(f) ? -1 : ORDER.includes(f) ? ORDER.indexOf(f) : ORDER.length;
-  const flagKeys = Object.keys(counts).filter((f) => f !== NONE)
-    .sort((x, y) => rank(x) - rank(y) || counts[y] - counts[x]);
+  // Every built exception shows, 0 or not; the open ones are listed apart.
+  const open = new Set(data?.open ?? []);
+  const flagKeys = [...new Set([...Object.keys(EXCEPTIONS), ...Object.keys(counts)])]
+    .filter((f) => f !== NONE && !open.has(f) && (f in counts || f in LABELS))
+    .sort((x, y) => rank(x) - rank(y) || (counts[y] ?? 0) - (counts[x] ?? 0));
 
   // The server sends only the rows of the picked filter; selection is of those.
   const visible = rows;
@@ -485,10 +542,15 @@ function ReadyToGenerate({ data, filter, onFilter, loading, onRefresh }: {
         <Chip active={filter === ALL} label="All" count={data?.all ?? 0} onClick={() => pickFilter(ALL)} />
         <Chip active={filter === NONE} label="No exceptions" count={counts[NONE] ?? 0} onClick={() => pickFilter(NONE)} />
         {flagKeys.map((f) => (
-          <Chip key={f} active={filter === f} label={words(f)} count={counts[f]}
+          <Chip key={f} active={filter === f} label={words(f)} count={counts[f] ?? 0}
             warn={CANT_GENERATE.has(f)} title={EXCEPTIONS[f]} onClick={() => pickFilter(f)} />
         ))}
       </div>
+      {open.size > 0 && (
+        <div className="px-3 py-2 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-muted)" }}>
+          Not checked yet: {[...open].map(words).join(" · ")}
+        </div>
+      )}
       <div className="px-3 py-2.5 flex flex-wrap items-center gap-3 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-muted)" }}>
         <button
           onClick={generate}
