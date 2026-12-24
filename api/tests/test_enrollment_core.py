@@ -1,10 +1,11 @@
 """Enrollment engine: home + customer ID + default + new contract together or
 nothing; Renewal/B&E keep the home; Assignment replaces the customer.
 
-Builds a throwaway database (enroll_test_tmp) with the structure of the
+Builds a throwaway database (enroll_test_tmp_<pid>) with the structure of the
 tables it touches and drops it afterwards; the dev database is not touched.
 """
 import asyncio
+import os
 from datetime import date, timedelta
 
 import pytest
@@ -14,10 +15,11 @@ from sqlalchemy import text
 from controllers import enrollment_core as C
 from routers import enrollment_engine as R
 
-TMP_DB = "enroll_test_tmp"
+TMP_DB = f"enroll_test_tmp_{os.getpid()}"   # own name, so test files can run side by side
 TABLES = ["enrollment_masterroll", "contract_renewal", "confirmation_log", "enrollment_batches",
           "enrollment_history", "customer_id_counter", "esi_id_master", "tdsp_meter_read_calendar",
-          "account_ledger"]
+          "account_ledger", "enrollment_start_dates", "ercot_responses", "edi_867_usage",
+          "billing_periods", "invoices", "plan_codes"]
 USER = {"user_id": 7, "username": "tester"}
 E = [f"104437200000001{i:02d}" for i in range(20)]
 TODAY = date.today()
@@ -116,7 +118,7 @@ def env():
         eng = loop.run_until_complete(setup())
     except Exception as e:
         loop.close()
-        pytest.skip(f"local database not ready (needs 085 applied): {e}")
+        pytest.skip(f"local database not ready (needs 085 and 087 applied): {e}")
     db = AsyncSession(eng, expire_on_commit=False)
     yield Env(loop, db)
 

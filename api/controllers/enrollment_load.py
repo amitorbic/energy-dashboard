@@ -86,6 +86,7 @@ async def plan(db: AsyncSession, today: date | None = None) -> dict:
         warn["no_county"] += not cur["premise_county"]
         warn["sub_without_master"] += ((cur["cust_type"] or "").lower() == "sub"
                                        and not (cur["master_customer_id"] or cur["bill_to_id"]))
+        warn["unknown_bill_mode"] += core.bill_mode(cur.get("bill_mode")) not in core.BILL_MODES
         todo.append({"esi_id": esi, "cust_id": cid, "cur": cur,
                      "needs_default": not any(c["_default"] for c in cs)})
     return {"todo": todo, "blocked": blocked, "warnings": dict(warn), "no_esi": no_esi,

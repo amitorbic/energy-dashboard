@@ -150,7 +150,7 @@ to ERCOT.
 
 ---
 
-## Homes, customer IDs and contracts (built locally 2026-12-23, not live)
+## Homes, customer IDs and contracts (live 2026-12-24)
 
 Code: `api/controllers/enrollment_core.py`, `enrollment_load.py`; migration 085.
 Where this differs from the older sections below, this section is current.
@@ -178,6 +178,51 @@ Where this differs from the older sections below, this section is current.
 - Every change is saved in `enrollment_history` with who and when.
 - Existing customers: Enrollment > Existing Customers. The check saves nothing;
   the load needs a yes and stops if the count changed since the check.
+
+---
+
+## After an enrollment is sent (built locally 2026-12-24, not live)
+
+Code: `api/controllers/enrollment_lifecycle.py`, `api/run_enrollment_daily.py`;
+migration 087. Screen: Enrollment > ERCOT Responses.
+Where this differs from the older sections below, this section is current.
+
+**Start dates**
+- Each ESI ID of a confirmation can have its own start (as soon as possible,
+  next meter read, or a date), set on Pending Enrollment
+  (`enrollment_start_dates`). Without one, the confirmation's start applies.
+- A start more than 30 days away is held and listed under "Held for a later
+  start". It can be sent once the start is within 30 days; no job moves it.
+- When only some ESI IDs of a confirmation are enrolled, the rest stay pending.
+
+**ERCOT's answers.** They come to the REP. A person records them on the screen,
+or a program posts them to `/enrollment-engine/ercot-responses`. Each is saved
+in `ercot_responses`; one that cannot be applied waits under "Needs review"
+with the reason, to be tried again or dismissed with a note. A tracking number
+already recorded changes nothing.
+
+| Answer | What happens |
+|---|---|
+| Accepted | Shown on the enrollment, with the scheduled date |
+| Rejected | Enrollment `rejected`, its contracts cancelled, confirmation back in Pending Enrollment |
+| Service started | Same as Mark Active, with the real first day of service; a future day is refused |
+| Enrollment cancelled | Same as Cancel |
+| Switched away, moved out | `going_final`; running contracts end on the last day of service, contracts not yet started are cancelled |
+| Switch or move-out cancelled | Contracts and enrollment go back as they were; refused if a contract was changed since |
+
+**Going final and closing**
+- Contracts of a customer who left stay `active`, cut to the last day, because
+  billing makes the final bill from active contracts.
+- No new enrollment or contract on that ESI ID until the account is closed. An
+  Assignment can be entered, but waits.
+- The daily job (`run_enrollment_daily.py`), or the button on the screen, closes
+  the account once the final bill is posted and no usage is left to bill. Its
+  contracts become `closed`.
+
+**Bill mode** is saved on the home at enrollment: `print` when paper bill was
+chosen, otherwise `email`. Existing customers keep the one on their contract
+(Paper = `print`). One that is not recognized is kept as it is and counted in
+the check.
 
 ---
 
@@ -221,15 +266,9 @@ Where this differs from the older sections below, this section is current.
 ---
 
 ## Pending / Not Yet Built
-- Dedicated enrollment future table (currently a live filter on 
-  confirmation_log/contract_renewal, not a staged table — see Build Plan #1)
-- Scheduled promotion of future enrollments (no cron; records just become 
-  visible next page-load once within 30 days — see Build Plan #2)
 - Priority Move-In charge logic (priority_code is written to MassRoll, 
   but no fee is calculated/applied — deferred, same bucket as fee capture 
   — see Build Plan #4)
-- Automated activation on ERCOT confirmation (manual admin action only; 
-  part of going_final/EDI platform, out of scope — see Build Plan #8)
 - **Addition account-linking to an existing customer** — decided 
   2026-09-21: explicit account picker (broker enters/selects the existing 
   customer_id directly, no fuzzy auto-match), and the new ESI's row links 
@@ -240,16 +279,6 @@ Where this differs from the older sections below, this section is current.
   "Type of Contract" dropdown only offers New/Renewal); scope covers the 
   account-picker UI, a billing-choice field, and wiring the linkage 
   through `_build_row()` / the `contract_renewal` INSERT — see Build Plan #9
-- **Multi-start lifecycle** — clarified 2026-09-21, explicitly deferred by 
-  the user ("you can do this later"): a multi-start contract is one 
-  submission covering several ESI IDs where each one is filtered by its 
-  own start-date type — ASAP ESI IDs go into the current 
-  enrollment/masterroll run now, future-dated ESI IDs go into the future 
-  table (Build Plan #1/#2) to be promoted later; all other submitted 
-  data stays shared/identical across the ESI IDs. Depends on #1/#2 
-  (dedicated future table) existing first — see Build Plan #10
-- going_final lifecycle (status is read in guards, never written 
-  anywhere — blocked on #8, out of scope — see Build Plan #11)
 - Tax/exemption data consistency (blank in MassRoll xlsx, unwritten in 
   internal batch — see Build Plan #12)
 - Internal batch field completeness (missing contract_end_date, term, 
@@ -268,22 +297,11 @@ Status legend: READY = scope is clear, can implement directly.
 NEEDS DECISION = requires a policy/business answer before implementation. 
 OUT OF SCOPE = deferred deliberately.
 
-### 1. Dedicated enrollment future table — READY
-- [ ] New migration: `enrollment_future` table (esiid, sid, effective_date, 
-      resolved fields needed to rebuild a MassRoll row later)
-- [ ] `/pending` inserts into it instead of (or in addition to) the 
-      in-memory `held_for_future` split
-- [ ] `/contracts/future` (contracts_confirm.py) reads from the new table 
-      instead of live-querying confirmation_log
-- [ ] Update docs/DB_MIGRATIONS.md per CLAUDE.md migration rules
+### 1. Dedicated enrollment future table — DONE (2026-12-24)
+Built 2026-12-24, see "After an enrollment is sent" above. Held records are read live from the confirmation; no separate table was needed.
 
-### 2. Scheduled promotion of future enrollments — READY (depends on #1)
-- [ ] Daily job: move rows from `enrollment_future` back into the pending 
-      pool once effective_date <= today + 30
-- [ ] Decide job runner (existing cron pattern on VPS, if any — need to 
-      check how other scheduled jobs in this codebase run)
-- [ ] Test: a record seeded 31 days out shows up in pending the day it 
-      crosses the 30-day line
+### 2. Scheduled promotion of future enrollments — DONE (2026-12-24)
+Built 2026-12-24, see "After an enrollment is sent" above. No job needed: the 30-day check runs each time the list loads.
 
 ### 3. Assignment MVI/Switch decision engine — DONE (2026-09-21)
 - Decision: no new detection logic — use whatever `mvi`/`pmvi`/`switch_flag` 
@@ -434,9 +452,8 @@ Renewal's:
   active contract, default-only contract, real contract + ASAP submit, 
   real contract + future-date submit) — all matched expected output
 
-### 8. Automated activation on ERCOT confirmation — OUT OF SCOPE
-- Part of the going_final/EDI ingestion platform (standing exclusion). 
-  No action until that's brought into scope.
+### 8. Activation on ERCOT confirmation — DONE (2026-12-24)
+Built 2026-12-24, see "After an enrollment is sent" above. Reading a REP's own response files is not built.
 
 ### 9. Addition-specific workflow — DECIDED (2026-09-21), NOT YET BUILT
 - [x] Confirmed gap: Addition is handled identically to New everywhere 
@@ -471,39 +488,11 @@ Renewal's:
       broker-facing submission form, so scope/diff should be confirmed 
       before editing it
 
-### 10. Multi-start lifecycle — CLARIFIED (2026-09-21), DEFERRED BY USER
-- [x] Confirmed gap, verified against both ends: `_expand_esiids()` 
-      (backend) splits a comma-separated esiid string into one record per 
-      ESI ID, but every expanded record inherits the *same* 
-      `start_date`/`asap`/`meter_read` flags from the parent 
-      confirmation_log row. And on the frontend, `applySelectedEsids()` 
-      in contracts/send.tsx:336-355 actively collapses multiple selected 
-      ESI IDs down to one shared `start_date` (picks the earliest end 
-      date across all of them) before the form is even submitted. True 
-      multi-start (ESI ID A goes ASAP, ESI ID B holds for a future date, 
-      ESI ID C waits on meter read — all on one contract) isn't 
-      representable anywhere in the current pipeline, front or back
-- [x] Clarified (per user, 2026-09-21): multi-start just means filtering 
-      the submission's ESI IDs by their own start-date type — ASAP ESI 
-      IDs go into the current enrollment/masterroll run now, future-dated 
-      ESI IDs go into the future table instead (see Build Plan #1/#2), to 
-      be promoted later. Everything else about the submission (customer 
-      info, rate, term, etc.) stays shared/identical across the ESI IDs — 
-      it's specifically the routing-by-start-date that's missing, not a 
-      need for fully independent per-ESI records
-- User explicitly said this can be done later — **not implemented this 
-  session**. Real implementation depends on Build Plan #1/#2 (dedicated 
-  future enrollment table) existing first, since "future ESI IDs go into 
-  the future table" has nowhere to go until that table exists
+### 10. Multi-start lifecycle — DONE on the enrollment side (2026-12-24)
+Built 2026-12-24, see "After an enrollment is sent" above. The contract form still sends one start for all ESI IDs.
 
-### 11. going_final lifecycle — blocked by #8 (OUT OF SCOPE)
-- [ ] Confirmed gap: `status = 'going_final'` is *read* in every active- 
-      contract guard (`status IN ('active','pending','going_final')`) but 
-      is never *written* anywhere in the codebase — it's a dead status 
-      today, only reachable via a manual DB edit
-- Setting it correctly requires knowing when ERCOT has placed a future 
-  switch, which is the same going_final/EDI ingestion dependency as #8 — 
-  no separate action until that platform is in scope
+### 11. going_final lifecycle — DONE (2026-12-24)
+Built 2026-12-24, see "After an enrollment is sent" above.
 
 ### 12. Tax/exemption data consistency across every path — READY
 - [ ] Confirmed gap: the MassRoll xlsx (`_build_row()`) never populates 

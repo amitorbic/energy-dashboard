@@ -21,6 +21,7 @@ function EnrollmentNav() {
   const links = [
     { label: "Pending Enrollment", href: "/enrollment" },
     { label: "Batch History", href: "/enrollment/batches" },
+    { label: "ERCOT Responses", href: "/enrollment/ercot" },
     { label: "Existing Customers", href: "/enrollment/existing" },
   ];
   return (

@@ -27,6 +27,10 @@ interface Customer {
   meter_fee: number | null;
   enrollment_date: string | null;
   bundled?: number | null;
+  ercot_status?: string | null;
+  ercot_start_date?: string | null;
+  service_start?: string | null;
+  service_end?: string | null;
   is_home: number;
 }
 
@@ -35,6 +39,7 @@ function EnrollmentNav() {
   const links = [
     { label: "Pending Enrollment", href: "/enrollment" },
     { label: "Batch History", href: "/enrollment/batches" },
+    { label: "ERCOT Responses", href: "/enrollment/ercot" },
     { label: "Existing Customers", href: "/enrollment/existing" },
   ];
   return (
@@ -68,7 +73,16 @@ const STATUS_BADGE: Record<string, { background: string; color: string }> = {
   going_final: { background: "var(--amber-light-tint)", color: "var(--amber-light)" },
   active: { background: "var(--success-light-tint)", color: "var(--success-light)" },
   cancelled: { background: "var(--danger-light-tint)", color: "var(--danger-light)" },
+  rejected: { background: "var(--danger-light-tint)", color: "var(--danger-light)" },
 };
+// What is known about the service itself, under the status.
+function serviceNote(c: Customer): string {
+  if (c.service_end) return `Service ends ${c.service_end}`;
+  if (c.service_start) return `Service since ${c.service_start}`;
+  if (c.ercot_status === "accepted") return `ERCOT accepted${c.ercot_start_date ? `, starts ${c.ercot_start_date}` : ""}`;
+  return "";
+}
+
 const DEFAULT_STATUS_BADGE = { background: "var(--ct-surface-hover)", color: "var(--ct-text-secondary)" };
 
 export default function BatchDetailPage() {
@@ -215,8 +229,11 @@ export default function BatchDetailPage() {
                           className="inline-block px-2 py-0.5 rounded-[var(--r-sm)] text-xs font-semibold"
                           style={STATUS_BADGE[c.status] ?? DEFAULT_STATUS_BADGE}
                         >
-                          {c.status}
+                          {c.status.replace("_", " ")}
                         </span>
+                        {serviceNote(c) && (
+                          <div className="mt-1 whitespace-nowrap" style={{ color: "var(--ct-text-muted)" }}>{serviceNote(c)}</div>
+                        )}
                       </td>
                       <td className="px-4 py-2">
                         <div className="flex items-center gap-2">

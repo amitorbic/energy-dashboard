@@ -23,6 +23,7 @@ const WARNINGS: Record<string, string> = {
   no_rate: "Contract has no rate",
   no_end_date: "Contract has no end date",
   no_county: "No county",
+  unknown_bill_mode: "Bill delivery choice not recognized (billing will stop until fixed)",
   sub_without_master: "Marked Sub, but not linked to a master account",
 };
 
@@ -30,6 +31,7 @@ function EnrollmentNav() {
   const links = [
     { label: "Pending Enrollment", href: "/enrollment" },
     { label: "Batch History", href: "/enrollment/batches" },
+    { label: "ERCOT Responses", href: "/enrollment/ercot" },
     { label: "Existing Customers", href: "/enrollment/existing" },
   ];
   return (

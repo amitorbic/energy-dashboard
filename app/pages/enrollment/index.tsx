@@ -31,6 +31,17 @@ interface PendingRecord {
   pmvi?: number | boolean | null;
   switch_flag?: number | boolean | null;
   enrol_type?: string | null;
+  own_start?: string | null;
+  effective_start_date?: string | null;
+}
+
+interface HeldRecord {
+  sid: number;
+  esiid: string;
+  customer_name: string;
+  start_date: string;
+  own_start: string | null;
+  sends_on: string;
 }
 
 interface EnrollIssue {
@@ -99,6 +110,7 @@ function EnrollmentNav() {
   const links = [
     { label: "Pending Enrollment", href: "/enrollment" },
     { label: "Batch History", href: "/enrollment/batches" },
+    { label: "ERCOT Responses", href: "/enrollment/ercot" },
     { label: "Existing Customers", href: "/enrollment/existing" },
   ];
   return (
@@ -124,6 +136,66 @@ function EnrollmentNav() {
   );
 }
 
+// One confirmation can cover several ESI IDs; this changes the start of one.
+function StartDate({ rec, label, onSaved }: {
+  rec: { sid: number; esiid: string | null; own_start?: string | null };
+  label: string;
+  onSaved: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState("date");
+  const [day, setDay] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const field = { background: "var(--ct-surface)", color: "var(--ct-text-primary)", borderColor: "var(--ct-border-default)" };
+
+  async function save() {
+    setBusy(true);
+    setErr("");
+    try {
+      await api.post("/enrollment-engine/start-date", {
+        sid: rec.sid, esi_id: rec.esiid, start_type: kind, start_date: kind === "date" ? day : null,
+      });
+      setOpen(false);
+      onSaved();
+    } catch (e: any) {
+      setErr(errorText(e, "Could not save the start date"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!open) {
+    return (
+      <span onClick={(e) => e.stopPropagation()}>
+        {label}
+        {rec.own_start && <span style={{ color: "var(--ct-text-muted)" }}> (own date)</span>}
+        {rec.esiid && (
+          <button onClick={() => setOpen(true)} className="ml-2 underline" style={{ color: "var(--accent-light)" }}>Change</button>
+        )}
+      </span>
+    );
+  }
+  return (
+    <div onClick={(e) => e.stopPropagation()} className="flex flex-wrap items-center gap-1">
+      <select aria-label="Start" value={kind} onChange={(e) => setKind(e.target.value)} className="rounded-[var(--r-sm)] px-1 py-1 border" style={field}>
+        <option value="date">On a date</option>
+        <option value="asap">As soon as possible</option>
+        <option value="meter_read">Next meter read</option>
+        {rec.own_start && <option value="confirmation">As on the confirmation</option>}
+      </select>
+      {kind === "date" && (
+        <input aria-label="Start date" type="date" value={day} onChange={(e) => setDay(e.target.value)} className="rounded-[var(--r-sm)] px-1 py-1 border" style={field} />
+      )}
+      <button onClick={save} disabled={busy || (kind === "date" && !day)} className="px-2 py-1 rounded-[var(--r-sm)] font-medium disabled:opacity-50" style={{ background: "var(--accent-light)", color: "var(--accent-light-on-solid)" }}>
+        {busy ? "Saving…" : "Save"}
+      </button>
+      <button onClick={() => { setOpen(false); setErr(""); }} className="px-1 py-1 underline">Close</button>
+      {err && <span style={{ color: "var(--danger-light)" }}>{err}</span>}
+    </div>
+  );
+}
+
 const TH = "px-3 py-2 text-left font-medium uppercase tracking-wider";
 const thStyle = { color: "var(--ct-text-muted)" };
 
@@ -133,12 +205,14 @@ function RecordTable({
   onToggleRow,
   onToggleAll,
   selectAllRef,
+  onStartSaved,
 }: {
   records: PendingRecord[];
   selected: Set<number>;
   onToggleRow: (sid: number) => void;
   onToggleAll: () => void;
   selectAllRef: React.RefObject<HTMLInputElement | null>;
+  onStartSaved: () => void;
 }) {
   const allSelected = records.length > 0 && records.every((r) => selected.has(r.sid));
 
@@ -206,7 +280,9 @@ function RecordTable({
                 <td className="px-3 py-2 whitespace-nowrap">{typeBadge(rec)}</td>
                 <td className="px-3 py-2 whitespace-nowrap tabular-nums">{fmtRate(rec.contract_rate)}</td>
                 <td className="px-3 py-2 whitespace-nowrap">{rec.term ? `${rec.term}mo` : "—"}</td>
-                <td className="px-3 py-2 whitespace-nowrap">{rec.start_date || "—"}</td>
+                <td className="px-3 py-2 whitespace-nowrap">
+                  <StartDate rec={rec} label={rec.own_start === "meter_read" ? "Next meter read" : rec.start_date || "—"} onSaved={onStartSaved} />
+                </td>
                 <td className="px-3 py-2 whitespace-nowrap tabular-nums">{fmtFee(rec.meter_fees)}</td>
                 <td className="px-3 py-2 whitespace-nowrap">
                   {rec.suggested_plan ? (
@@ -252,6 +328,7 @@ export default function EnrollmentEngine() {
   const [dateTo, setDateTo] = useState(todayMinus(0));
   const [brokerFilter, setBrokerFilter] = useState("");
   const [records, setRecords] = useState<PendingRecord[]>([]);
+  const [held, setHeld] = useState<HeldRecord[]>([]);
   const [selectedErcot, setSelectedErcot] = useState<Set<number>>(new Set());
   const [selectedInternal, setSelectedInternal] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
@@ -314,6 +391,7 @@ export default function EnrollmentEngine() {
       if (dateTo) params.date_to = dateTo;
       const res = await api.get("/enrollment-engine/pending", { params });
       setRecords(res.data.records || []);
+      setHeld(res.data.held_for_future_records || []);
       setLoaded(true);
     } catch (e: any) {
       setError(e?.response?.data?.detail || "Failed to load records");
@@ -548,6 +626,7 @@ export default function EnrollmentEngine() {
                   onToggleRow={toggleErcotRow}
                   onToggleAll={toggleAllErcot}
                   selectAllRef={selectAllErcotRef}
+                  onStartSaved={loadRecords}
                 />
               )}
             </div>
@@ -581,9 +660,39 @@ export default function EnrollmentEngine() {
                   onToggleRow={toggleInternalRow}
                   onToggleAll={toggleAllInternal}
                   selectAllRef={selectAllInternalRef}
+                  onStartSaved={loadRecords}
                 />
               )}
             </div>
+
+            {/* ── Held for a later start ────────────────────────────── */}
+            {held.length > 0 && (
+              <div className="space-y-2 pt-4 border-t" style={{ borderColor: "var(--ct-border-default)" }}>
+                <h2 className="text-sm font-semibold uppercase tracking-wide" style={{ color: "var(--ct-text-primary)" }}>
+                  Held for a later start ({held.length})
+                </h2>
+                <p className="text-xs" style={{ color: "var(--ct-text-muted)" }}>
+                  Start more than 30 days away. Each one can be sent from the date shown: load a date range that includes its start and it is in the lists above.
+                </p>
+                <div className="overflow-x-auto rounded-[var(--r-lg)] border" style={{ borderColor: "var(--ct-border-default)" }}>
+                  <table className="min-w-full text-xs" style={{ color: "var(--ct-text-secondary)" }}>
+                    <thead className="border-b" style={{ background: "var(--ct-surface-hover)", borderColor: "var(--ct-border-default)" }}>
+                      <tr>{["ESI ID", "Customer", "Start Date", "Ready to send"].map((h) => <th key={h} className={TH} style={thStyle}>{h}</th>)}</tr>
+                    </thead>
+                    <tbody style={{ background: "var(--ct-surface)" }}>
+                      {held.map((h) => (
+                        <tr key={`${h.sid}-${h.esiid}`} className="border-b" style={{ borderColor: "var(--ct-border-subtle)" }}>
+                          <td className="px-3 py-2 font-mono whitespace-nowrap">{h.esiid}</td>
+                          <td className="px-3 py-2">{h.customer_name}</td>
+                          <td className="px-3 py-2 whitespace-nowrap"><StartDate rec={h} label={h.start_date} onSaved={loadRecords} /></td>
+                          <td className="px-3 py-2 whitespace-nowrap">{h.sends_on}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>

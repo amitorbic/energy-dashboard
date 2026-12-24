@@ -102,6 +102,19 @@ def actor(user: dict) -> tuple[str, str]:
             str(user.get("username") or user.get("email") or "unknown"))
 
 
+# contract_renewal.bill_mode as older systems wrote it -> the home's bill mode.
+_BILL_MODES = {"": "email", "email": "email", "print": "print", "paper": "print",
+               "printemail": "printemail", "print & email": "printemail"}
+BILL_MODES = ("email", "print", "printemail")
+
+
+def bill_mode(raw) -> str:
+    """How the customer gets the bill. A value we do not know is kept as it
+    is, so billing stops on it and shows it instead of guessing."""
+    v = str(raw or "").strip()
+    return _BILL_MODES.get(v.lower(), v[:20])
+
+
 async def _insert(db: AsyncSession, table: str, values: dict) -> int:
     cols = list(values)
     r = await db.execute(text(
@@ -158,6 +171,17 @@ async def homes_on(db: AsyncSession, esi_id: str, lock: bool = True) -> list[dic
         " AND status IN ('pending', 'submitted', 'active', 'going_final') ORDER BY id"
         + (" FOR UPDATE" if lock else "")), {"e": esi_id})
     return [dict(m) for m in r.mappings().all()]
+
+
+def leaving(homes: list[dict]):
+    """No new enrollment or contract while a customer is going final on the
+    meter (docs/ENROLLMENT_RULES.md, "going_final Status"). An Assignment can
+    be entered; activate() makes it wait."""
+    for h in homes:
+        if h["status"] == "going_final":
+            on = f" on {us_date(h['service_end'])}" if h.get("service_end") else ""
+            raise EnrollmentError(f"Customer {h['customer_id']} is going final on this ESI ID{on}; "
+                                  "wait until their final bill is out and the account is closed")
 
 
 async def contracts_on(db: AsyncSession, esi_id: str) -> list[dict]:
@@ -343,6 +367,7 @@ def existing_home_row(esi_id: str, cur: dict, cust_id: str) -> dict:
         "due_days": cur.get("due_days"), "late_fee_pct": cur.get("late_fee_pct"),
         "premise_county": cur.get("premise_county"), "bundled": cur.get("bundled") or 0,
         "master_customer_id": _s(cur.get("master_customer_id")), "cust_type": _s(cur.get("cust_type")),
+        "bill_mode": bill_mode(cur.get("bill_mode")),
     }
 
 
@@ -395,6 +420,7 @@ async def enroll_new(db: AsyncSession, rec: dict, kind: str, start: Optional[dat
     if any(h["status"] in OPEN for h in homes):
         raise EnrollmentError("Another enrollment for this ESI ID is already pending")
     if kind != "Assignment":
+        leaving(homes)
         if contracts:
             old = pick_current(contracts)["broker_code"] or "unknown"
             new = rec.get("broker_code") or "unknown"
@@ -429,7 +455,7 @@ async def enroll_new(db: AsyncSession, rec: dict, kind: str, start: Optional[dat
         "confirmation_sid": rec.get("sid"), "bill_to_id": t["master"],
         "bundled": t["bundled"], "due_days": t["due_days"], "late_fee_pct": t["late_fee_pct"],
         "premise_county": party["premise_county"], "master_customer_id": t["master"],
-        "cust_type": t["cust_type"],
+        "cust_type": t["cust_type"], "bill_mode": "print" if rec.get("paper_bill") else "email",
     }
     home["id"] = await _insert(db, "enrollment_masterroll", home)
     # Default first: when both start on the same day, billing reads the terms
@@ -449,7 +475,13 @@ async def enroll_existing(db: AsyncSession, rec: dict, kind: str, submitted: Opt
     homes, contracts = await homes_on(db, esi_id), await contracts_on(db, esi_id)
     if any(h["status"] in OPEN for h in homes) or any(c["status"] == "pending" for c in contracts):
         raise EnrollmentError("Another enrollment for this ESI ID is already pending")
+    if not any(h["status"] == "active" for h in homes):
+        leaving(homes)
     live = [c for c in contracts if c["status"] == "active"]
+    # After an Assignment the previous customer's ended contracts are still on
+    # the meter until their final bill: terms never come from those.
+    gone = {h["customer_id"] for h in homes if h["status"] == "going_final"}
+    live = [c for c in live if c["cust_id"] not in gone]
     if not live:
         raise EnrollmentError(f"No active contract on this ESI ID, so there is nothing to {'renew' if kind == 'Renewal' else 'blend and extend'}")
     real = [c for c in live if not c["_default"]]
@@ -506,8 +538,9 @@ async def enroll_existing(db: AsyncSession, rec: dict, kind: str, submitted: Opt
     # A meter whose default contract was never created gets it now (default
     # before contract, see enroll_new).
     r = await db.execute(text(
-        "SELECT 1 FROM contract_renewal WHERE premise_id = :e AND account_type = 'default'"
-        " AND status = 'active' LIMIT 1"), {"e": esi_id})
+        "SELECT 1 FROM contract_renewal WHERE premise_id = :e AND cust_id = :c"
+        " AND account_type = 'default' AND status = 'active' LIMIT 1"),
+        {"e": esi_id, "c": home["customer_id"]})
     if not r.first():
         await add_default_contract(db, esi_id, home["customer_id"], "active", batch_no, t["start"], party, {
             **{k: base.get(k) for k in TAX_FLAGS}, "cust_type": t["cust_type"],
@@ -540,10 +573,12 @@ async def _set_home(db: AsyncSession, user: dict, home: dict, status: str, event
     await log(db, user, event, home, home["status"], status, note=note)
 
 
-async def activate(db: AsyncSession, customer_id: str, user: dict) -> dict:
-    """The enrollment is accepted: home and contracts become active together.
-    For an Assignment the previous customer becomes 'going_final' and their
-    contracts end on the day the new one starts."""
+async def activate(db: AsyncSession, customer_id: str, user: dict,
+                   service_start: Optional[date] = None) -> dict:
+    """Service has started: home and contracts become active together. For an
+    Assignment the previous customer becomes 'going_final' and their contracts
+    end on the day the new one starts. `service_start` is the day ERCOT gave;
+    without it, the first day of the contract."""
     home = await _home_by_customer(db, customer_id)
     if home["status"] not in OPEN:
         raise EnrollmentError(f"Customer is already {home['status']}, cannot activate again")
@@ -566,6 +601,8 @@ async def activate(db: AsyncSession, customer_id: str, user: dict) -> dict:
             old = await _active_home(db, esi_id, homes, live, user)
             others = [c for c in await contracts_on(db, esi_id) if c["cust_id"] != customer_id]
         if old:
+            await db.execute(text("UPDATE enrollment_masterroll SET service_end = :d WHERE id = :id"),
+                             {"d": start, "id": old["id"]})
             await _set_home(db, user, old, "going_final", "going_final",
                             f"Meter assigned to customer {customer_id} from {us_date(start)}")
         for c in others:
@@ -582,12 +619,21 @@ async def activate(db: AsyncSession, customer_id: str, user: dict) -> dict:
     await db.execute(text(
         "UPDATE contract_renewal SET status = 'active' WHERE premise_id = :e AND cust_id = :c AND status = 'pending'"),
         {"e": esi_id, "c": customer_id})
-    await _set_home(db, user, home, "active", "activated")
-    return {"customer_id": customer_id, "esi_id": esi_id, "going_final": old["customer_id"] if old else None}
+    began = service_start or start
+    await db.execute(text("UPDATE enrollment_masterroll SET service_start = :d WHERE id = :id"),
+                     {"d": began, "id": home["id"]})
+    note = f"Service started {us_date(began)}"
+    if began != start:
+        note += f"; the contract starts {us_date(start)}"
+    await _set_home(db, user, home, "active", "activated", note)
+    return {"customer_id": customer_id, "esi_id": esi_id, "going_final": old["customer_id"] if old else None,
+            "note": note}
 
 
-async def cancel(db: AsyncSession, customer_id: str, user: dict, note: str = "") -> dict:
-    """Cancel an enrollment that is not active yet, with its contracts."""
+async def cancel(db: AsyncSession, customer_id: str, user: dict, note: str = "",
+                 status: str = "cancelled") -> dict:
+    """Cancel an enrollment that is not active yet, with its contracts.
+    `status` 'rejected' = ERCOT turned it down."""
     home = await _home_by_customer(db, customer_id)
     if home["status"] not in OPEN:
         raise EnrollmentError(f"Customer is {home['status']}; only a pending enrollment can be cancelled")
@@ -595,7 +641,7 @@ async def cancel(db: AsyncSession, customer_id: str, user: dict, note: str = "")
         "UPDATE contract_renewal SET status = 'cancelled'"
         " WHERE premise_id = :e AND cust_id = :c AND status = 'pending'"),
         {"e": home["esi_id"], "c": customer_id})
-    await _set_home(db, user, home, "cancelled", "cancelled", note)
+    await _set_home(db, user, home, status, status, note)
     return {"customer_id": customer_id, "esi_id": home["esi_id"]}
 
 

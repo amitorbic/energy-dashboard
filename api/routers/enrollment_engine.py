@@ -3,11 +3,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import bindparam, text
 from utils.database import get_db
 from controllers import enrollment_core as core
+from controllers import enrollment_lifecycle as lifecycle
 from controllers import enrollment_load
 from controllers.enrollment_core import EnrollmentError
 from middleware.auth import require_auth
-from pydantic import BaseModel
-from typing import Optional
+from pydantic import BaseModel, Field
+from typing import Literal, Optional
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, date, timedelta
 import base64
@@ -16,6 +17,10 @@ import re
 import openpyxl
 
 router = APIRouter(prefix="/enrollment-engine", tags=["enrollment-engine"])
+
+# A start date further out than this is held and sent when it comes within it
+# (docs/ENROLLMENT_RULES.md, "Future Date").
+FUTURE_DAYS = 30
 
 # ── Plan code lookup ──────────────────────────────────────────────────────────
 
@@ -349,6 +354,48 @@ def _expand_esiids(rows: list, plan_group_map: dict) -> list:
     return expanded
 
 
+async def _apply_start_dates(db: AsyncSession, records: list) -> None:
+    """A confirmation can cover several ESI IDs with different starts. One set
+    for a single ESI ID replaces the confirmation's own; the rest is shared."""
+    sids = sorted({r["sid"] for r in records})
+    if not sids:
+        return
+    r = await db.execute(
+        text("SELECT * FROM enrollment_start_dates WHERE confirmation_sid IN :sids")
+        .bindparams(bindparam("sids", expanding=True)), {"sids": sids})
+    own = {(m["confirmation_sid"], m["esi_id"]): m for m in r.mappings().all()}
+    for rec in records:
+        o = own.get((rec["sid"], rec["esiid"]))
+        rec["own_start"] = o["start_type"] if o else None
+        if o:
+            rec["asap"], rec["meter_read"] = int(o["start_type"] == "asap"), int(o["start_type"] == "meter_read")
+            if o["start_type"] == "date":
+                rec["start_date"] = o["start_date"].isoformat()
+            elif o["start_type"] == "asap":
+                rec["start_date"] = date.today().isoformat()
+
+
+async def _drop_enrolled(db: AsyncSession, records: list) -> list:
+    """Leave out ESI IDs a partly enrolled confirmation has already enrolled.
+    One whose ESI IDs are all enrolled stays, so it can still be finished."""
+    counts: dict = {}
+    for r in records:
+        counts[r["sid"]] = counts.get(r["sid"], 0) + 1
+    several = [s for s, n in counts.items() if n > 1]
+    if not several:
+        return records
+    r = await db.execute(text("""
+        SELECT DISTINCT h.confirmation_sid, h.esi_id
+        FROM enrollment_history h
+        JOIN contract_renewal c ON c.serial = h.contract_serial
+        WHERE h.confirmation_sid IN :sids AND h.event IN ('enrolled', 'contract_added')
+          AND c.status <> 'cancelled'
+    """).bindparams(bindparam("sids", expanding=True)), {"sids": several})
+    done = set(r.all())
+    left = {r["sid"] for r in records if (r["sid"], r["esiid"]) not in done}
+    return [r for r in records if r["sid"] not in left or (r["sid"], r["esiid"]) not in done]
+
+
 # ── Request models ────────────────────────────────────────────────────────────
 
 class GenerateRequest(BaseModel):
@@ -370,12 +417,20 @@ async def get_pending(
     filters = ["cl.enroll_check = 0"]
     params: dict = {}
 
+    # start_date is text, saved as MM/DD/YYYY by the contract form (a few as ISO).
+    start = "COALESCE(STR_TO_DATE(cl.start_date, '%m/%d/%Y'), STR_TO_DATE(cl.start_date, '%Y-%m-%d'))"
+    dates = []
     if date_from:
-        filters.append("cl.start_date >= :date_from")
+        dates.append(f"{start} >= :date_from")
         params["date_from"] = date_from
     if date_to:
-        filters.append("cl.start_date <= :date_to")
+        dates.append(f"{start} <= :date_to")
         params["date_to"] = date_to
+    if dates:
+        # Held ones, and those given their own start, show whatever the range is.
+        filters.append(f"(({' AND '.join(dates)}) OR {start} > :held_after"
+                       " OR cl.sid IN (SELECT confirmation_sid FROM enrollment_start_dates))")
+        params["held_after"] = (date.today() + timedelta(days=FUTURE_DAYS)).isoformat()
     if broker_code:
         filters.append("cl.broker_code = :broker_code")
         params["broker_code"] = broker_code
@@ -401,13 +456,14 @@ async def get_pending(
     pg_result = await db.execute(text(_load_plan_group_map_query()))
     plan_group_map = {r[0]: r[1] for r in pg_result.fetchall()}
 
-    expanded = _expand_esiids(rows, plan_group_map)
+    expanded = await _drop_enrolled(db, _expand_esiids(rows, plan_group_map))
+    await _apply_start_dates(db, expanded)
     await _resolve_effective_dates(db, expanded)
 
     # Future Date > 30 days is held out of the pending batch per
-    # docs/ENROLLMENT_RULES.md -- these records still stay visible on the
-    # existing /contracts/future page for later processing.
-    holdout_cutoff = date.today() + timedelta(days=30)
+    # docs/ENROLLMENT_RULES.md. It comes back by itself once it is within 30
+    # days; the screen lists what is held.
+    holdout_cutoff = date.today() + timedelta(days=FUTURE_DAYS)
     held_for_future = []
     still_pending = []
     for row in expanded:
@@ -458,9 +514,11 @@ async def get_pending(
             "sid": r.get("sid"),
             "esiid": r.get("esiid"),
             "customer_name": r.get("customer_name"),
-            "start_date": r.get("start_date"),
+            "start_date": r["_effective_date"].isoformat(),
+            "own_start": r["own_start"],
+            "sends_on": (r["_effective_date"] - timedelta(days=FUTURE_DAYS)).isoformat(),
         }
-        for r in held_for_future
+        for r in sorted(held_for_future, key=lambda x: x["_effective_date"])
     ]
 
     return {
@@ -503,7 +561,7 @@ async def _load_confirmations(db: AsyncSession, sids: list[int]) -> list:
                 cl.billing_address, cl.billing_city, cl.billing_state, cl.billing_zip,
                 cl.plan_group, cl.plan_id, cl.cust_first_name, cl.cust_last_name,
                 cl.asap, cl.meter_read, cl.pmvi, cl.mvi, cl.switch_flag,
-                cl.bundled, cl.due_days, cl.late_fee_pct
+                cl.bundled, cl.due_days, cl.late_fee_pct, cl.paper_bill
             FROM confirmation_log cl
             WHERE cl.sid IN :sids
             ORDER BY cl.customer_name
@@ -515,7 +573,9 @@ async def _load_confirmations(db: AsyncSession, sids: list[int]) -> list:
     if not records:
         raise HTTPException(status_code=404, detail="No matching records found")
     pg_result = await db.execute(text(_load_plan_group_map_query()))
-    return _expand_esiids(records, {r[0]: r[1] for r in pg_result.fetchall()})
+    expanded = _expand_esiids(records, {r[0]: r[1] for r in pg_result.fetchall()})
+    await _apply_start_dates(db, expanded)
+    return expanded
 
 
 async def _new_batch(db: AsyncSession, payload: dict, status: str = "generated",
@@ -599,6 +659,10 @@ async def generate_masterroll(
                 raise EnrollmentError(f"A {kind} does not go to ERCOT: use Create Internal Batch")
             if rec.get("_date_error"):
                 raise EnrollmentError(rec["_date_error"])
+            eff = rec.get("_effective_date")
+            if eff and eff > date.today() + timedelta(days=FUTURE_DAYS):
+                raise EnrollmentError(f"Starts {core.us_date(eff)}, more than {FUTURE_DAYS} days away: held until "
+                                      f"{core.us_date(eff - timedelta(days=FUTURE_DAYS))}")
             res = await core.enroll_new(
                 db, rec, kind, rec.get("_effective_date"), batch_no, payload,
                 {"enrol_type": _resolve_enrol_type(rec), "priority_code": rec.get("_priority_code"),
@@ -733,7 +797,8 @@ async def get_batch_customers(
                    city_tax_exempt, county_tax_exempt, state_tax_exempt, mta_cda_tax_exempt,
                    spdt_tax_exempt, spdt2_tax_exempt, grt_tax_exempt, puc_tax_exempt,
                    tdsp_duns, tdsp_name, utility_account_number, confirmation_sid,
-                   bundled, due_days, late_fee_pct, 1 AS is_home
+                   bundled, due_days, late_fee_pct, bill_mode, service_start, service_end,
+                   ercot_status, ercot_start_date, 1 AS is_home
             FROM enrollment_masterroll
             WHERE batch_no = :batch_no
             ORDER BY customer_id
@@ -806,6 +871,139 @@ async def cancel_customer(
 ):
     res = await _change(db, core.cancel(db, customer_id, payload))
     return {**res, "status": "cancelled"}
+
+
+# ── Start date of one ESI ID ─────────────────────────────────────────────────
+
+class StartDateRequest(BaseModel):
+    sid: int
+    esi_id: str
+    start_type: Literal["asap", "meter_read", "date", "confirmation"]   # confirmation = back to its own
+    start_date: Optional[str] = None
+
+
+@router.post("/start-date")
+async def set_start_date(
+    body: StartDateRequest,
+    db: AsyncSession = Depends(get_db),
+    payload: dict = Depends(require_auth),
+):
+    """Set when one ESI ID of a confirmation starts, without touching the others."""
+    r = await db.execute(text("SELECT sid, esiid, enroll_check FROM confirmation_log WHERE sid = :s"), {"s": body.sid})
+    conf = r.mappings().first()
+    esi_id = body.esi_id.strip()
+    if not conf or not esi_id or esi_id not in {x["esiid"] for x in _expand_esiids([dict(conf)], {})}:
+        raise HTTPException(status_code=404, detail="This ESI ID is not on that confirmation")
+    if conf["enroll_check"] or esi_id in await core.already_enrolled(db, body.sid):
+        raise HTTPException(status_code=409, detail="This ESI ID is already enrolled")
+    day = core.to_date(body.start_date) if body.start_type == "date" else None
+    if body.start_type == "date" and (not day or day < date.today()):
+        raise HTTPException(status_code=400, detail="Give a start date that is today or later")
+    if body.start_type == "confirmation":
+        await db.execute(text("DELETE FROM enrollment_start_dates WHERE confirmation_sid = :s AND esi_id = :e"),
+                         {"s": body.sid, "e": esi_id})
+    else:
+        await db.execute(text("""
+            INSERT INTO enrollment_start_dates (confirmation_sid, esi_id, start_type, start_date, set_by)
+            VALUES (:s, :e, :t, :d, :by)
+            ON DUPLICATE KEY UPDATE start_type = :t, start_date = :d, set_by = :by
+        """), {"s": body.sid, "e": esi_id, "t": body.start_type, "d": day, "by": core.actor(payload)[1][:200]})
+    await db.commit()
+    return {"ok": True}
+
+
+# ── ERCOT's answers, going final, closing ─────────────────────────────────────
+
+class ErcotResponse(BaseModel):
+    tran_type: Literal["accept", "reject", "complete", "enrollment_cancelled",
+                       "switch_away", "move_out", "leave_cancelled"]
+    esi_id: str = Field(min_length=1, max_length=50)
+    effective_date: Optional[str] = None
+    tracking_no: Optional[str] = Field(None, max_length=80)
+    reason_code: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class ErcotResponses(BaseModel):
+    responses: list[ErcotResponse] = Field(min_length=1, max_length=1000)
+    source: Literal["manual", "api"] = "manual"
+
+
+@router.get("/ercot-responses")
+async def list_ercot_responses(
+    status: Optional[str] = Query(None),
+    limit: int = Query(200, ge=1, le=1000),
+    db: AsyncSession = Depends(get_db),
+    payload: dict = Depends(require_auth),
+):
+    where = "WHERE status = :status" if status else ""
+    r = await db.execute(text(f"""
+        SELECT id, tran_type, esi_id, tracking_no, effective_date, reason_code, reason, source, status,
+               result_note, customer_id, recorded_by, received_at, handled_by, handled_at
+        FROM ercot_responses {where} ORDER BY id DESC LIMIT :n
+    """), {"n": limit, **({"status": status} if status else {})})
+    waiting = (await db.execute(text("SELECT COUNT(*) FROM ercot_responses WHERE status = 'needs_review'"))).scalar()
+    return {"responses": [dict(m) for m in r.mappings().all()], "needs_review": waiting, "types": lifecycle.TYPES}
+
+
+@router.post("/ercot-responses")
+async def record_ercot_responses(
+    body: ErcotResponses,
+    db: AsyncSession = Depends(get_db),
+    payload: dict = Depends(require_auth),
+):
+    """Save ERCOT's answers in the order given and apply each one. One that
+    cannot be applied is kept for a person, with the reason."""
+    results = [await lifecycle.record(db, x.model_dump(), payload, body.source) for x in body.responses]
+    counts: dict = {}
+    for x in results:
+        counts[x["status"]] = counts.get(x["status"], 0) + 1
+    return {"results": results, "counts": counts}
+
+
+class RetryRequest(BaseModel):
+    effective_date: Optional[str] = None
+
+
+@router.post("/ercot-responses/{response_id}/retry")
+async def retry_ercot_response(
+    response_id: int,
+    body: RetryRequest,
+    db: AsyncSession = Depends(get_db),
+    payload: dict = Depends(require_auth),
+):
+    return await _change(db, lifecycle.retry(db, response_id, payload, body.effective_date))
+
+
+class DismissRequest(BaseModel):
+    note: str
+
+
+@router.post("/ercot-responses/{response_id}/dismiss")
+async def dismiss_ercot_response(
+    response_id: int,
+    body: DismissRequest,
+    db: AsyncSession = Depends(get_db),
+    payload: dict = Depends(require_auth),
+):
+    return await _change(db, lifecycle.dismiss(db, response_id, payload, body.note))
+
+
+@router.get("/going-final")
+async def list_going_final(
+    db: AsyncSession = Depends(get_db),
+    payload: dict = Depends(require_auth),
+):
+    return {"customers": await lifecycle.going_final(db)}
+
+
+@router.post("/going-final/close")
+async def close_going_final(
+    db: AsyncSession = Depends(get_db),
+    payload: dict = Depends(require_auth),
+):
+    """Close every customer whose final bill is posted (the daily run does the same)."""
+    return await _change(db, lifecycle.close_finished(db, payload))
 
 
 # ── Create Internal Batch (no Excel — Renewals / Assignments / B&E) ───────────
