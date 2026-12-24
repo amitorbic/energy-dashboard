@@ -63,6 +63,7 @@ posted.
 | B4 | **EDI inbox per REP** (a new REP's files arriving on their own). | Files are uploaded by hand today. |
 | B5 | **Daily billing job on the server** (`ecosystem.billing.config.js`). | Written, but not set up on the VPS. |
 | B6 | What iSigma's Queue Status **`P`** meant (all 83 rows in the 2018 list). | Unknown. Maybe "processed". |
+| B12 | **Daily limit on billing agent AI use** (test calls, rulebook reading). | Collections has one (`utils/tester_access.limit_reached`: 30 per person, 100 in total per 24 hours); the billing agent has none. Only staff with Operations can reach it. User, 2026-12-24: ship without, add a limit later. |
 
 ## 4. Before any of this goes live
 

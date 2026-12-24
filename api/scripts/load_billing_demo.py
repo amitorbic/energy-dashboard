@@ -62,11 +62,11 @@ async def remove(db) -> None:
     ):
         try:
             n = (await db.execute(text(sql))).rowcount
+            await db.commit()                      # each delete stands on its own
             print(f"removed {n} row(s): {sql.split()[2]}")
         except Exception as e:                     # a table this database does not have
             await db.rollback()
             print(f"skipped {sql.split()[2]}: {type(e).__name__}")
-    await db.commit()
 
 
 async def load(db) -> None:
