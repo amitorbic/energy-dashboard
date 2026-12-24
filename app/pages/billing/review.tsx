@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import BillingEngineLayout from "../../components/BillingEngineLayout";
+import Link from "next/link";
 import api from "../../utils/api";
 import { isAdmin } from "../../utils/auth";
 
@@ -30,21 +31,49 @@ interface UnknownCharge {
   original_filename: string | null;
 }
 
-interface ReadyToBill {
+interface ReadyPeriod {
   id: number;
   esi_id: string;
   service_start: string;
   service_end: string;
   billing_days: number;
   usage_kwh: number | null;
-  contract_rate: number;
-  meter_fee: number | null;
-  flags: string | null;
+  has_810: number;
   status: string;
   created_at: string;
+  received: string;
+  exceptions: string[];
 }
 
-type TabKey = "unmatched" | "unknown" | "ready";
+interface ReadyData {
+  rows: ReadyPeriod[];
+  total: number;
+  all: number;
+  counts: Record<string, number>;
+  cant_generate: string[];
+  date_from: string;
+  date_to: string;
+}
+
+interface No867 {
+  esi_id: string;
+  document_tracking_number: string | null;
+  service_start: string | null;
+  service_end: string | null;
+  charge_total: number | null;
+  tdsp_name: string | null;
+  received: string;
+}
+
+interface NoTransactions {
+  esi_id: string;
+  home_status: string;
+  last_867: string | null;
+  days_since: number | null;
+}
+
+type BucketKey = "ready" | "unknown";
+type UnknownKey = "unmatched" | "charges" | "no867" | "quiet";
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 
@@ -236,86 +265,266 @@ function UnknownChargesTable({ rows, loading }: { rows: UnknownCharge[]; loading
   );
 }
 
-// Enrollment issues shown on Ready to Bill (user, 2026-12-23).
-const READY_EXCEPTIONS: Record<string, string> = {
-  contract_coverage_gap:
-    "Part of the period has no contract (not even the default contract). Enrollment issue: fix the contracts, then revert the period",
-  contracts_cover_same_days:
-    "Two or more active contracts cover the same days. Enrollment issue: fix the contracts, then revert the period",
-};
+function No867Table({ rows, total, loading }: { rows: No867[]; total: number; loading: boolean }) {
+  return (
+    <div className="overflow-x-auto">
+      <p className="px-3 py-2 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-muted)" }}>
+        Utility invoices (810) received in the dates above with no usage (867) to bill them with.
+        {total > rows.length && ` Showing ${rows.length} of ${total}.`}
+      </p>
+      <table className="w-full text-xs">
+        <thead className="border-b" style={{ background: "var(--ct-surface-hover)", borderColor: "var(--ct-border-subtle)" }}>
+          <tr>
+            {["ESI ID", "Service Period", "810 Received", "Charges ($)", "TDSP", "Tracking No."].map((h) => (
+              <th key={h} className={`px-3 py-2.5 font-medium ${h === "Charges ($)" ? "text-right" : "text-left"}`}
+                style={{ color: "var(--ct-text-muted)" }}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y" style={{ borderColor: "var(--ct-border-subtle)" }}>
+          {loading ? <EmptyRow cols={6} msg="Loading…" /> : rows.length === 0 ? <EmptyRow cols={6} msg="No 810s waiting for an 867." /> :
+            rows.map((r, k) => (
+              <tr key={k} className="transition-colors hover:bg-[var(--ct-surface-hover)]">
+                <td className="px-3 py-2 font-mono" style={{ color: "var(--ct-text-primary)" }}>{r.esi_id}</td>
+                <td className="px-3 py-2 whitespace-nowrap" style={{ color: "var(--ct-text-secondary)" }}>
+                  {r.service_start ? period(r.service_start, r.service_end ?? "") : "—"}
+                </td>
+                <td className="px-3 py-2 whitespace-nowrap" style={{ color: "var(--ct-text-secondary)" }}>{r.received}</td>
+                <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>{fmt(r.charge_total, 2)}</td>
+                <td className="px-3 py-2" style={{ color: "var(--ct-text-secondary)" }}>{r.tdsp_name ?? "—"}</td>
+                <td className="px-3 py-2 font-mono" style={{ color: "var(--ct-text-muted)" }}>{r.document_tracking_number ?? "—"}</td>
+              </tr>
+            ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
-interface ApproveOutcome {
+const QUIET_DAYS = [15, 30, 50, 90];
+
+function QuietTable({ rows, total, days, onDays, loading }: {
+  rows: NoTransactions[]; total: number; days: number; onDays: (d: number) => void; loading: boolean;
+}) {
+  return (
+    <div className="overflow-x-auto">
+      <div className="px-3 py-2 flex flex-wrap items-center gap-2 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-muted)" }}>
+        <span>Active ESI IDs with no usage (867) received for more than</span>
+        {QUIET_DAYS.map((d) => (
+          <Chip key={d} active={days === d} label={`${d} days`} count={days === d ? total : 0}
+            hideCount={days !== d} onClick={() => onDays(d)} />
+        ))}
+        {total > rows.length && <span>Showing {rows.length} of {total}.</span>}
+      </div>
+      <table className="w-full text-xs">
+        <thead className="border-b" style={{ background: "var(--ct-surface-hover)", borderColor: "var(--ct-border-subtle)" }}>
+          <tr>
+            {["ESI ID", "Home", "Last 867 Received", "Days Since"].map((h) => (
+              <th key={h} className={`px-3 py-2.5 font-medium ${h === "Days Since" ? "text-right" : "text-left"}`}
+                style={{ color: "var(--ct-text-muted)" }}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y" style={{ borderColor: "var(--ct-border-subtle)" }}>
+          {loading ? <EmptyRow cols={4} msg="Loading…" /> : rows.length === 0 ? <EmptyRow cols={4} msg="None." /> :
+            rows.map((r) => (
+              <tr key={r.esi_id} className="transition-colors hover:bg-[var(--ct-surface-hover)]">
+                <td className="px-3 py-2 font-mono" style={{ color: "var(--ct-text-primary)" }}>{r.esi_id}</td>
+                <td className="px-3 py-2" style={{ color: "var(--ct-text-secondary)" }}>{r.home_status.replace(/_/g, " ")}</td>
+                <td className="px-3 py-2 whitespace-nowrap" style={{ color: "var(--ct-text-secondary)" }}>{r.last_867 ?? "Never"}</td>
+                <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>{r.days_since ?? "—"}</td>
+              </tr>
+            ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// Enrollment issues shown on Ready to Bill (user, 2026-12-23).
+// Exceptions a period can carry (billing_periods.flags), in words. Wording
+// from the engine's own notes (controllers/billing_engine.py, bill_exceptions.py).
+const EXCEPTIONS: Record<string, string> = {
+  waiting_for_810:
+    "The usage (867) is in but the utility's invoice (810) isn't yet, so there are no TDSP charges. Can't be generated until the 810 arrives",
+  first_bill: "No bill yet for this ESI ID and its customer ID",
+  final_bill: "The 867 is marked ORIGINAL_FINAL, or the ESI ID's home is going final",
+  prior_usage_not_billed:
+    "This ESI ID has an earlier period that isn't billed yet. This one can still be billed first",
+  contract_coverage_gap:
+    "Some days of the period have no contract, not even the default one, so the period has no charges. Can't be generated: fix the contracts in enrollment, then revert",
+  expired_contract:
+    "Flag from an older billing run; billing no longer sets it. Can't be generated: revert to bill it again with today's contract rules",
+  contracts_cover_same_days:
+    "Two or more active contracts cover the same days, so the energy charge counts those days once per contract. The bill is held at posting: fix the contracts, then revert",
+  multi_contract_period:
+    "More than one contract covers the period; the energy charge is split between them by days",
+  bundled_contract:
+    "Every contract of the period is bundled: the TDSP's charges are in the contract rate and are not billed again",
+  bundled_and_non_bundled_contracts:
+    "A bundled and a non-bundled contract: the TDSP's charges are billed in full and the bill is held at posting for a decision",
+  addon_rate_missing: "An add-on of the contract has no rate",
+};
+const LABELS: Record<string, string> = {
+  waiting_for_810: "Waiting for 810",
+  first_bill: "First bill",
+  final_bill: "Final bill",
+  prior_usage_not_billed: "Previous usage not billed",
+  multi_contract_period: "More than one contract",
+};
+// Filter order after the can't-generate ones; anything else follows by count.
+const ORDER = ["first_bill", "final_bill", "prior_usage_not_billed", "multi_contract_period"];
+const NONE = "none";
+const ALL = "";
+
+const words = (f: string) => LABELS[f] ?? f.replace(/_/g, " ");
+
+interface Outcome {
+  verb: string;
   succeeded: number;
   skipped: { id: number; label: string; reason: string }[];
 }
 
-function ReadyToBillTable({ rows, loading, onRefresh }: {
-  rows: ReadyToBill[];
+function Chip({ active, label, count, warn, title, hideCount, onClick }: {
+  active: boolean; label: string; count: number; warn?: boolean; title?: string; hideCount?: boolean; onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      title={title}
+      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors"
+      style={active
+        ? { background: "var(--accent-light)", borderColor: "var(--accent-light)", color: "#fff" }
+        : { borderColor: warn ? "#fecaca" : "var(--ct-border-default)", color: warn ? "#b91c1c" : "var(--ct-text-secondary)" }}
+    >
+      {label}
+      {!hideCount && <span className="font-semibold">{count}</span>}
+    </button>
+  );
+}
+
+function ReadyToGenerate({ data, filter, onFilter, loading, onRefresh }: {
+  data: ReadyData | null;
+  filter: string;
+  onFilter: (f: string) => void;
   loading: boolean;
   onRefresh: () => Promise<void>;
 }) {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [busy, setBusy]         = useState(false);
   const [error, setError]       = useState("");
-  const [outcome, setOutcome]   = useState<ApproveOutcome | null>(null);
+  const [outcome, setOutcome]   = useState<Outcome | null>(null);
+  // Revert is admin only on the API; read after mount (see UnmatchedTable).
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => { setAdmin(isAdmin()); }, []);
 
-  // Only rows on screen count, so a refresh can't leave hidden ones selected.
-  const chosen = rows.filter((r) => selected.has(r.id));
-  const allSelected = rows.length > 0 && chosen.length === rows.length;
+  const rows = data?.rows ?? [];
+  const counts = data?.counts ?? {};
+  const CANT_GENERATE = new Set(data?.cant_generate ?? []);
+  // Counts cover every period in the date range (worked out on the server).
+  const rank = (f: string) => CANT_GENERATE.has(f) ? -1 : ORDER.includes(f) ? ORDER.indexOf(f) : ORDER.length;
+  const flagKeys = Object.keys(counts).filter((f) => f !== NONE)
+    .sort((x, y) => rank(x) - rank(y) || counts[y] - counts[x]);
+
+  // The server sends only the rows of the picked filter; selection is of those.
+  const visible = rows;
+  const chosen = visible.filter((r) => selected.has(r.id));
+  const allSelected = visible.length > 0 && chosen.length === visible.length;
+  const blockedChosen = chosen.filter((r) => r.exceptions.some((f) => CANT_GENERATE.has(f))).length;
+  const cols = 8;
 
   const toggle = (id: number) => setSelected((prev) => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
-  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)));
+  const toggleAll = () => setSelected((prev) => {
+    const next = new Set(prev);
+    for (const r of visible) { if (allSelected) next.delete(r.id); else next.add(r.id); }
+    return next;
+  });
+  const pickFilter = (f: string) => { onFilter(f); setSelected(new Set()); setOutcome(null); };
 
-  const approve = async () => {
-    const n = chosen.length;
-    if (!window.confirm(`Approve ${n} billing period${n === 1 ? "" : "s"}?`)) return;
+  const run = async (verb: string, url: string, question: string) => {
+    if (!window.confirm(question)) return;
     setBusy(true);
     setError("");
     setOutcome(null);
     try {
-      const res = await api.post("/billing-engine/periods/bulk-approve", {
-        billing_period_ids: chosen.map((r) => r.id),
-      });
+      const res = await api.post(url, { billing_period_ids: chosen.map((r) => r.id) });
       const labels = new Map(chosen.map((r) => [r.id, `${r.esi_id}, ${period(r.service_start, r.service_end)}`]));
       const results: { id: number; success: boolean; reason?: string }[] = res.data.results;
+      setSelected(new Set());
       setOutcome({
+        verb,
         succeeded: res.data.succeeded,
         skipped: results.filter((x) => !x.success)
           .map((x) => ({ id: x.id, label: labels.get(x.id) ?? String(x.id), reason: x.reason ?? "" })),
       });
-      setSelected(new Set());
       await onRefresh();
     } catch (e: any) {
       const d = e?.response?.data?.detail;
-      setError(typeof d === "string" ? d : "Approve failed.");
+      setError(typeof d === "string" ? d : `${verb} failed.`);
     } finally {
       setBusy(false);
     }
   };
 
+  const n = chosen.length;
+  const plural = n === 1 ? "" : "s";
+  const generate = () => run("Generated", "/billing-engine/periods/bulk-generate",
+    `Generate ${n} bill${plural}?\n\nEach period is approved and its bill is made.` +
+    (blockedChosen ? `\n\n${blockedChosen} of them can't be generated (contract issue or waiting for the 810) and will be skipped.` : ""));
+  const revert = () => run("Reverted", "/admin/billing-periods/bulk-revert",
+    `Revert ${n} billing period${plural}?\n\nEach one is billed again from its EDI with the contracts as they are now. ` +
+    "Fix the contracts in enrollment first, or the exception comes back.");
+
   return (
     <div className="overflow-x-auto">
-      <div className="px-3 py-2.5 flex items-center gap-3 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-muted)" }}>
+      <div className="px-3 py-2.5 flex flex-wrap items-center gap-2 border-b" style={{ borderColor: "var(--ct-border-subtle)" }}>
+        <Chip active={filter === ALL} label="All" count={data?.all ?? 0} onClick={() => pickFilter(ALL)} />
+        <Chip active={filter === NONE} label="No exceptions" count={counts[NONE] ?? 0} onClick={() => pickFilter(NONE)} />
+        {flagKeys.map((f) => (
+          <Chip key={f} active={filter === f} label={words(f)} count={counts[f]}
+            warn={CANT_GENERATE.has(f)} title={EXCEPTIONS[f]} onClick={() => pickFilter(f)} />
+        ))}
+      </div>
+      <div className="px-3 py-2.5 flex flex-wrap items-center gap-3 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-muted)" }}>
         <button
-          onClick={approve}
-          disabled={busy || loading || chosen.length === 0}
+          onClick={generate}
+          disabled={busy || loading || n === 0}
           className="px-3 py-1.5 rounded-[var(--r-sm)] font-medium disabled:opacity-40"
           style={{ background: "var(--accent-light)", color: "#fff" }}
         >
-          {busy ? "Approving…" : `Approve selected (${chosen.length})`}
+          {busy ? "Working…" : `Generate selected (${n})`}
         </button>
-        <span>Approved periods move to Invoices, where the bills are generated.</span>
+        {admin && (
+          <button
+            onClick={revert}
+            disabled={busy || loading || n === 0}
+            className="px-3 py-1.5 rounded-[var(--r-sm)] font-medium border disabled:opacity-40"
+            style={{ borderColor: "var(--ct-border-default)", color: "var(--ct-text-secondary)" }}
+          >
+            {`Revert selected (${n})`}
+          </button>
+        )}
+        <span>
+          {filter !== ALL && filter !== NONE && EXCEPTIONS[filter] ? EXCEPTIONS[filter] + "." :
+            "Pick an exception to check those periods. If they're fine, select all and generate; if not, fix the cause and revert."}
+          {!admin && " Reverting needs an admin login."}
+        </span>
       </div>
+      {data && data.total > rows.length && (
+        <div className="px-3 py-2 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-muted)" }}>
+          Showing the newest {rows.length} of {data.total} periods. Narrow the dates to see the rest.
+        </div>
+      )}
       {error && (
         <div className="px-3 py-2 text-xs" style={{ background: "var(--danger-light-tint)", color: "var(--danger-light)" }}>{error}</div>
       )}
       {outcome && (
         <div className="px-3 py-2 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-secondary)" }}>
-          <p>{outcome.succeeded} approved, {outcome.skipped.length} skipped.</p>
+          <p>{outcome.succeeded} {outcome.verb.toLowerCase()}, {outcome.skipped.length} skipped.</p>
           {outcome.skipped.length > 0 && (
             <ul className="mt-1 max-h-40 overflow-y-auto" style={{ color: "var(--danger-light)" }}>
               {outcome.skipped.map((s) => <li key={s.id}>{s.label}: {s.reason}</li>)}
@@ -328,73 +537,55 @@ function ReadyToBillTable({ rows, loading, onRefresh }: {
           <tr>
             <th className="px-3 py-2.5 text-left w-8">
               <input type="checkbox" aria-label="Select all" checked={allSelected}
-                disabled={busy || loading || rows.length === 0} onChange={toggleAll} />
+                disabled={busy || loading || visible.length === 0} onChange={toggleAll} />
             </th>
             <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>ESI ID</th>
             <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>Service Period</th>
-            <th className="px-3 py-2.5 text-right font-medium" style={{ color: "var(--ct-text-muted)" }}>Days</th>
+            <th className="px-3 py-2.5 text-left font-medium whitespace-nowrap" style={{ color: "var(--ct-text-muted)" }}>867 Received</th>
             <th className="px-3 py-2.5 text-right font-medium" style={{ color: "var(--ct-text-muted)" }}>Usage (kWh)</th>
-            <th className="px-3 py-2.5 text-right font-medium" style={{ color: "var(--ct-text-muted)" }}>Rate (¢/kWh)</th>
-            <th className="px-3 py-2.5 text-right font-medium" style={{ color: "var(--ct-text-muted)" }}>Meter Fee ($)</th>
+            <th className="px-3 py-2.5 text-center font-medium" style={{ color: "var(--ct-text-muted)" }}>810</th>
             <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>Status</th>
             <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>Exceptions</th>
           </tr>
         </thead>
         <tbody className="divide-y" style={{ borderColor: "var(--ct-border-subtle)" }}>
           {loading ? (
-            <EmptyRow cols={9} msg="Loading…" />
-          ) : rows.length === 0 ? (
-            <EmptyRow cols={9} msg="No billing periods ready to bill." />
+            <EmptyRow cols={cols} msg="Loading…" />
+          ) : visible.length === 0 ? (
+            <EmptyRow cols={cols} msg="No billing periods here." />
           ) : (
-            rows.map((r) => {
-              // contract_rate is stored as decimal (e.g. 0.054321) — display as ¢/kWh
-              const rateCents = Number(r.contract_rate) * 100;
-              let flags: string[] = [];
-              try { flags = r.flags ? JSON.parse(r.flags) : []; } catch { flags = []; }
-              const exc = flags.filter((f) => f in READY_EXCEPTIONS);
-              return (
-                <tr key={r.id} className="transition-colors hover:bg-[var(--ct-surface-hover)]">
-                  <td className="px-3 py-2">
-                    <input type="checkbox" aria-label={`Select ${r.esi_id}, ${period(r.service_start, r.service_end)}`}
-                      checked={selected.has(r.id)} disabled={busy || loading} onChange={() => toggle(r.id)} />
-                  </td>
-                  <td className="px-3 py-2 font-mono" style={{ color: "var(--ct-text-primary)" }}>{r.esi_id}</td>
-                  <td className="px-3 py-2 whitespace-nowrap" style={{ color: "var(--ct-text-secondary)" }}>
-                    {period(r.service_start, r.service_end)}
-                  </td>
-                  <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>{r.billing_days}</td>
-                  <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>
-                    {fmt(r.usage_kwh, 2)}
-                  </td>
-                  <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>
-                    {r.contract_rate == null ? (flags.includes("multi_contract_period") ? "split" : "—") : rateCents.toFixed(4)}
-                  </td>
-                  <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>
-                    {r.meter_fee != null ? Number(r.meter_fee).toFixed(2) : "—"}
-                  </td>
-                  <td className="px-3 py-2">
-                    <span
-                      className="inline-flex px-1.5 py-0.5 rounded-[var(--r-sm)] text-xs font-medium"
-                      style={r.status === "reviewed"
-                        ? { background: "var(--info-light-tint)", color: "var(--info-light)" }
-                        : { background: "var(--ct-surface-hover)", color: "var(--ct-text-secondary)" }}
-                    >
-                      {r.status}
+            visible.map((r) => (
+              <tr key={r.id} className="transition-colors hover:bg-[var(--ct-surface-hover)]">
+                <td className="px-3 py-2">
+                  <input type="checkbox" aria-label={`Select ${r.esi_id}, ${period(r.service_start, r.service_end)}`}
+                    checked={selected.has(r.id)} disabled={busy || loading} onChange={() => toggle(r.id)} />
+                </td>
+                <td className="px-3 py-2 font-mono">
+                  <Link href={`/billing/periods/${r.id}`} className="hover:underline" style={{ color: "var(--accent-light)" }}>
+                    {r.esi_id}
+                  </Link>
+                </td>
+                <td className="px-3 py-2 whitespace-nowrap" style={{ color: "var(--ct-text-secondary)" }}>
+                  {period(r.service_start, r.service_end)}
+                </td>
+                <td className="px-3 py-2 whitespace-nowrap" style={{ color: "var(--ct-text-secondary)" }}>{r.received}</td>
+                <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>{fmt(r.usage_kwh, 2)}</td>
+                <td className="px-3 py-2 text-center">
+                  {r.has_810 ? <span className="font-bold" style={{ color: "var(--success-light)" }}>✓</span>
+                    : <span style={{ color: "var(--ct-text-muted)", opacity: 0.5 }}>—</span>}
+                </td>
+                <td className="px-3 py-2" style={{ color: "var(--ct-text-secondary)" }}>{r.status}</td>
+                <td className="px-3 py-2">
+                  {r.exceptions.map((f) => (
+                    <span key={f} title={EXCEPTIONS[f]}
+                      className={`inline-flex mr-1 mb-0.5 px-1.5 py-0.5 rounded text-xs font-medium border ${CANT_GENERATE.has(f)
+                        ? "bg-red-50 text-red-700 border-red-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}>
+                      {words(f)}
                     </span>
-                  </td>
-                  <td className="px-3 py-2">
-                    {exc.length === 0 ? (
-                      <span style={{ color: "var(--ct-text-muted)" }}>—</span>
-                    ) : exc.map((f) => (
-                      <span key={f} title={READY_EXCEPTIONS[f]}
-                        className="inline-flex mr-1 px-1.5 py-0.5 rounded text-xs font-medium bg-red-50 text-red-700 border border-red-200">
-                        {f.replace(/_/g, " ")}
-                      </span>
-                    ))}
-                  </td>
-                </tr>
-              );
-            })
+                  ))}
+                </td>
+              </tr>
+            ))
           )}
         </tbody>
       </table>
@@ -405,40 +596,58 @@ function ReadyToBillTable({ rows, loading, onRefresh }: {
 // ── page ──────────────────────────────────────────────────────────────────────
 
 export default function BillingReviewPage() {
-  const [activeTab, setActiveTab] = useState<TabKey>("unmatched");
+  const [bucket, setBucket]         = useState<BucketKey>("ready");
+  const [unknownKind, setUnknownKind] = useState<UnknownKey>("unmatched");
+
+  // 867 received dates; blank = the server's default, the last 12 months.
+  const [dateFrom, setDateFrom]     = useState("");
+  const [dateTo, setDateTo]         = useState("");
+  const [filter, setFilter]         = useState<string>(ALL);
+  const [quietDays, setQuietDays]   = useState(30);
 
   const [unmatched, setUnmatched]   = useState<UnmatchedEsi[]>([]);
   const [unknown, setUnknown]       = useState<UnknownCharge[]>([]);
-  const [ready, setReady]           = useState<ReadyToBill[]>([]);
+  const [no867, setNo867]           = useState<{ rows: No867[]; total: number }>({ rows: [], total: 0 });
+  const [quiet, setQuiet]           = useState<{ rows: NoTransactions[]; total: number }>({ rows: [], total: 0 });
+  const [ready, setReady]           = useState<ReadyData | null>(null);
   const [loading, setLoading]       = useState(true);
   const [error, setError]           = useState("");
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError("");
+    const dates = { date_from: dateFrom || undefined, date_to: dateTo || undefined };
     try {
-      const [r1, r2, r3] = await Promise.all([
+      const [r1, r2, r3, r4, r5] = await Promise.all([
         api.get("/billing-engine/review/unmatched-esi"),
         api.get("/billing-engine/review/unknown-charges"),
-        api.get("/billing-engine/review/ready-to-bill"),
+        api.get("/billing-engine/review/ready-to-generate", { params: { ...dates, exception: filter || undefined } }),
+        api.get("/billing-engine/review/810-without-867", { params: dates }),
+        api.get("/billing-engine/review/no-transactions", { params: { days: quietDays } }),
       ]);
       setUnmatched(r1.data);
       setUnknown(r2.data);
       setReady(r3.data);
+      if (!dateFrom) setDateFrom(r3.data.date_from);
+      if (!dateTo) setDateTo(r3.data.date_to);
+      setNo867(r4.data);
+      setQuiet(r5.data);
     } catch (e: any) {
-      setError(e?.response?.data?.detail ?? "Failed to load review data.");
+      const d = e?.response?.data?.detail;
+      setError(typeof d === "string" ? d : "Failed to load review data.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [dateFrom, dateTo, filter, quietDays]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
 
-  const TABS: { key: TabKey; label: string; count: number }[] = [
-    { key: "unmatched", label: "Unmatched ESI IDs",    count: unmatched.length },
-    { key: "unknown",   label: "Unknown Charge Codes",  count: unknown.length   },
-    { key: "ready",     label: "Ready to Bill",         count: ready.length     },
+  const unknownCount = unmatched.length + unknown.length + no867.total + quiet.total;
+  const BUCKETS: { key: BucketKey; label: string; count: number }[] = [
+    { key: "ready",   label: "Ready to generate", count: ready?.all ?? 0 },
+    { key: "unknown", label: "Unknown",           count: unknownCount },
   ];
+  const dateInput = "px-2 py-1 rounded-[var(--r-sm)] border text-xs";
 
   return (
     <BillingEngineLayout title="Billing Review">
@@ -447,7 +656,7 @@ export default function BillingReviewPage() {
         <div>
           <h2 className="text-base font-semibold" style={{ color: "var(--ct-text-primary)" }}>Billing Review</h2>
           <p className="text-xs mt-0.5" style={{ color: "var(--ct-text-muted)" }}>
-            Resolve exceptions before approving billing periods.
+            Check the exceptions, then generate the bills. Unknown holds what can&apos;t be billed yet.
           </p>
         </div>
         <button
@@ -466,41 +675,67 @@ export default function BillingReviewPage() {
         </button>
       </div>
 
+      {/* 867 received dates: what the buckets count */}
+      <div className="mb-4 flex flex-wrap items-center gap-2 text-xs" style={{ color: "var(--ct-text-secondary)" }}>
+        <span>867 received from</span>
+        <input type="date" aria-label="867 received from" value={dateFrom} className={dateInput}
+          style={{ borderColor: "var(--ct-border-default)", background: "var(--ct-surface)", color: "var(--ct-text-primary)" }}
+          onChange={(e) => e.target.value && setDateFrom(e.target.value)} />
+        <span>to</span>
+        <input type="date" aria-label="867 received to" value={dateTo} className={dateInput}
+          style={{ borderColor: "var(--ct-border-default)", background: "var(--ct-surface)", color: "var(--ct-text-primary)" }}
+          onChange={(e) => e.target.value && setDateTo(e.target.value)} />
+        <button onClick={() => { setDateFrom(""); setDateTo(""); }} className="underline" style={{ color: "var(--ct-text-muted)" }}>
+          Last 12 months
+        </button>
+      </div>
+
       {error && (
         <div className="mb-4 px-4 py-3 rounded-[var(--r-md)] border text-sm" style={{ background: "var(--danger-light-tint)", borderColor: "var(--danger-light-tint)", color: "var(--danger-light)" }}>
           {error}
         </div>
       )}
 
-      {/* tabs */}
       <div className="rounded-[var(--r-lg)] border overflow-hidden" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
-        {/* tab bar */}
+        {/* buckets */}
         <div className="flex border-b" style={{ borderColor: "var(--ct-border-default)", background: "var(--ct-surface-hover)" }}>
-          {TABS.map((tab) => (
+          {BUCKETS.map((b) => (
             <button
-              key={tab.key}
-              onClick={() => setActiveTab(tab.key)}
+              key={b.key}
+              onClick={() => setBucket(b.key)}
               className="flex items-center px-5 py-3 text-sm font-medium transition-colors border-b-2 -mb-px"
-              style={activeTab === tab.key
+              style={bucket === b.key
                 ? { borderColor: "var(--accent-light)", color: "var(--accent-light)", background: "var(--ct-surface)" }
                 : { borderColor: "transparent", color: "var(--ct-text-muted)" }}
             >
-              {tab.label}
-              <Badge count={tab.count} loading={loading} />
+              {b.label}
+              <Badge count={b.count} loading={loading} />
             </button>
           ))}
         </div>
 
-        {/* tab content */}
         <div>
-          {activeTab === "unmatched" && (
-            <UnmatchedTable rows={unmatched} loading={loading} onRefresh={loadAll} />
+          {bucket === "ready" && (
+            <ReadyToGenerate data={ready} filter={filter} onFilter={setFilter} loading={loading} onRefresh={loadAll} />
           )}
-          {activeTab === "unknown" && (
-            <UnknownChargesTable rows={unknown} loading={loading} />
-          )}
-          {activeTab === "ready" && (
-            <ReadyToBillTable rows={ready} loading={loading} onRefresh={loadAll} />
+          {bucket === "unknown" && (
+            <>
+              <div className="px-3 py-2.5 flex flex-wrap items-center gap-2 border-b" style={{ borderColor: "var(--ct-border-subtle)" }}>
+                <Chip active={unknownKind === "unmatched"} label="Unmatched ESI IDs" count={unmatched.length}
+                  onClick={() => setUnknownKind("unmatched")} />
+                <Chip active={unknownKind === "charges"} label="Unknown charge codes" count={unknown.length}
+                  onClick={() => setUnknownKind("charges")} />
+                <Chip active={unknownKind === "no867"} label="810 with no 867" count={no867.total}
+                  onClick={() => setUnknownKind("no867")} />
+                <Chip active={unknownKind === "quiet"} label={`No 867 for ${quietDays}+ days`} count={quiet.total}
+                  onClick={() => setUnknownKind("quiet")} />
+              </div>
+              {unknownKind === "unmatched" && <UnmatchedTable rows={unmatched} loading={loading} onRefresh={loadAll} />}
+              {unknownKind === "charges" && <UnknownChargesTable rows={unknown} loading={loading} />}
+              {unknownKind === "no867" && <No867Table rows={no867.rows} total={no867.total} loading={loading} />}
+              {unknownKind === "quiet" &&
+                <QuietTable rows={quiet.rows} total={quiet.total} days={quietDays} onDays={setQuietDays} loading={loading} />}
+            </>
           )}
         </div>
       </div>

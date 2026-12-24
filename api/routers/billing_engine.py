@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, UploadFile, File
 from sqlalchemy import bindparam, text
@@ -275,6 +276,10 @@ async def review_unknown_charges(
     return [dict(zip(cols, r)) for r in rows.fetchall()]
 
 
+# A period with one of these flags can't be approved, one by one or in bulk.
+_APPROVE_BLOCKING = ("expired_contract", "contract_coverage_gap")
+
+
 @router.get("/review/ready-to-bill")
 async def review_ready_to_bill(
     limit: int = Query(200, ge=1, le=1000),
@@ -299,6 +304,158 @@ async def review_ready_to_bill(
             "billing_days", "usage_kwh", "contract_rate",
             "meter_fee", "flags", "status", "created_at"]
     return [dict(zip(cols, r)) for r in rows.fetchall()]
+
+
+# Before-billing exceptions worked out for each period (not stored); the flags
+# the engine stores on the period are exceptions too.
+#   waiting_for_810        usage (867) is in, the utility's 810 isn't yet
+#   first_bill             no bill yet for this ESI ID and its customer ID
+#   final_bill             the 867 is ORIGINAL_FINAL, or the home is going final
+#   prior_usage_not_billed this ESI ID has an earlier period not billed yet;
+#                          the later one can still be billed first (user, 2026-12-24)
+# A period with one of these can't be generated: shown under its filter, skipped by Generate.
+_CANT_GENERATE = _APPROVE_BLOCKING + ("waiting_for_810",)
+_NOT_BILLED = "('draft', 'reviewed', 'approved')"
+
+
+def _received_range(date_from: Optional[str], date_to: Optional[str]) -> tuple[date, date]:
+    """The 867 received date range (the date inside the EDI file); default the
+    last 12 months up to today (user, 2026-12-24)."""
+    try:
+        d_to = date.fromisoformat(date_to) if date_to else date.today()
+        d_from = date.fromisoformat(date_from) if date_from else \
+            d_to.replace(year=d_to.year - 1, day=min(d_to.day, 28) if d_to.month == 2 else d_to.day)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Dates must be YYYY-MM-DD")
+    if d_from > d_to:
+        raise HTTPException(status_code=422, detail="The from date is after the to date")
+    return d_from, d_to
+
+
+@router.get("/review/ready-to-generate")
+async def review_ready_to_generate(
+    date_from: Optional[str] = Query(None, description="867 received from, YYYY-MM-DD"),
+    date_to: Optional[str] = Query(None, description="867 received to, YYYY-MM-DD"),
+    exception: Optional[str] = Query(None, description="Only periods with this exception; 'none' = no exceptions"),
+    limit: int = Query(2000, ge=1, le=5000),
+    db: AsyncSession = Depends(get_db),
+):
+    """Billing Review's Ready to generate bucket: every period not billed yet
+    (draft, reviewed or approved) whose 867 was received in the date range,
+    each with its before-billing exceptions. counts covers every period in the
+    range (for the filter buttons); rows are the ones with the picked exception,
+    newest service end first, up to limit; total is how many that is."""
+    import json
+    d_from, d_to = _received_range(date_from, date_to)
+    rows = (await db.execute(text(f"""
+        SELECT bp.id, bp.esi_id, bp.service_start, bp.service_end,
+               bp.billing_days, bp.usage_kwh, bp.has_810, bp.flags,
+               bp.status, bp.created_at, f.file_date,
+               (u.purpose = 'ORIGINAL_FINAL' OR EXISTS (
+                    SELECT 1 FROM enrollment_masterroll m
+                    WHERE m.esi_id = bp.esi_id AND m.status = 'going_final')) AS final_bill,
+               NOT EXISTS (
+                    SELECT 1 FROM invoices i
+                    WHERE i.esi_id = bp.esi_id AND i.billing_period_id <> bp.id
+                      AND i.account_number IN (
+                          SELECT m.customer_id FROM enrollment_masterroll m
+                          WHERE m.esi_id = bp.esi_id AND m.status IN ('active', 'going_final')))
+                                                                        AS first_bill,
+               EXISTS (
+                    SELECT 1 FROM billing_periods p2
+                    WHERE p2.esi_id = bp.esi_id AND p2.id <> bp.id
+                      AND p2.status IN {_NOT_BILLED}
+                      AND p2.service_start < bp.service_start)          AS prior_unbilled
+        FROM billing_periods bp
+        JOIN edi_867_usage u ON u.id = bp.edi_867_id
+        JOIN edi_files f ON f.id = u.edi_file_id
+        WHERE bp.status IN {_NOT_BILLED}
+          AND f.file_date BETWEEN :d_from AND :d_to
+        ORDER BY bp.service_end DESC, bp.id DESC
+    """), {"d_from": d_from, "d_to": d_to})).fetchall()
+
+    counts: dict = {}
+    picked = []
+    for r in rows:
+        exc = []
+        if not r[6]:
+            exc.append("waiting_for_810")
+        exc += [f for f in (json.loads(r[7]) if r[7] else []) if f not in exc]
+        if r[12]:
+            exc.append("first_bill")
+        if r[11]:
+            exc.append("final_bill")
+        if r[13]:
+            exc.append("prior_usage_not_billed")
+        for e in exc:
+            counts[e] = counts.get(e, 0) + 1
+        if not exc:
+            counts["none"] = counts.get("none", 0) + 1
+        if exception is None or (exception == "none" and not exc) or exception in exc:
+            picked.append({
+                "id": r[0], "esi_id": r[1], "service_start": r[2], "service_end": r[3],
+                "billing_days": r[4], "usage_kwh": r[5], "has_810": r[6], "status": r[8],
+                "created_at": r[9], "received": r[10], "exceptions": exc,
+            })
+    return {"rows": picked[:limit], "total": len(picked), "all": len(rows), "counts": counts,
+            "cant_generate": list(_CANT_GENERATE), "date_from": d_from, "date_to": d_to}
+
+
+@router.get("/review/810-without-867")
+async def review_810_without_867(
+    date_from: Optional[str] = Query(None),
+    date_to: Optional[str] = Query(None),
+    limit: int = Query(500, ge=1, le=5000),
+    db: AsyncSession = Depends(get_db),
+):
+    """Unknown bucket: utility invoices (810) received in the date range with no
+    billing period yet, i.e. no matching 867. One row per 810 document."""
+    d_from, d_to = _received_range(date_from, date_to)
+    where = """FROM edi_810_line_items li
+        JOIN edi_files f ON f.id = li.edi_file_id
+        WHERE li.billing_period_id IS NULL AND li.status <> 'cancelled'
+          AND f.file_date BETWEEN :d_from AND :d_to"""
+    p = {"d_from": d_from, "d_to": d_to, "limit": limit}
+    total = (await db.execute(text(f"""SELECT COUNT(*) FROM (SELECT 1 {where}
+        GROUP BY li.esi_id, li.document_tracking_number, li.edi_file_id) x"""), p)).scalar()
+    rows = await db.execute(text(f"""
+        SELECT li.esi_id, li.document_tracking_number, MIN(li.service_start), MAX(li.service_end),
+               SUM(li.charge_amount), MAX(li.tdsp_name), f.file_date
+        {where}
+        GROUP BY li.esi_id, li.document_tracking_number, li.edi_file_id, f.file_date
+        ORDER BY f.file_date DESC, li.esi_id
+        LIMIT :limit"""), p)
+    cols = ["esi_id", "document_tracking_number", "service_start", "service_end",
+            "charge_total", "tdsp_name", "received"]
+    return {"rows": [dict(zip(cols, r)) for r in rows.fetchall()], "total": total}
+
+
+@router.get("/review/no-transactions")
+async def review_no_transactions(
+    days: int = Query(30, ge=1, le=3650),
+    limit: int = Query(500, ge=1, le=5000),
+    db: AsyncSession = Depends(get_db),
+):
+    """Unknown bucket: ESI IDs with an active (or going final) home whose last
+    867 was received more than `days` days ago, or never."""
+    cutoff = date.fromordinal(date.today().toordinal() - days)
+    where = """FROM (
+            SELECT m.esi_id, MIN(m.status) AS home_status,
+                   (SELECT MAX(f.file_date) FROM edi_867_usage u
+                    JOIN edi_files f ON f.id = u.edi_file_id
+                    WHERE u.esi_id = m.esi_id) AS last_867
+            FROM enrollment_masterroll m
+            WHERE m.status IN ('active', 'going_final')
+            GROUP BY m.esi_id) x
+        WHERE x.last_867 IS NULL OR x.last_867 < :cutoff"""
+    p = {"cutoff": cutoff, "limit": limit}
+    total = (await db.execute(text("SELECT COUNT(*) " + where), p)).scalar()
+    rows = await db.execute(text(f"""SELECT x.esi_id, x.home_status, x.last_867 {where}
+        ORDER BY x.last_867 IS NOT NULL, x.last_867, x.esi_id LIMIT :limit"""), p)
+    today = date.today()
+    out = [{"esi_id": e, "home_status": st, "last_867": d,
+            "days_since": (today - d).days if d else None} for e, st, d in rows.fetchall()]
+    return {"rows": out, "total": total, "days": days}
 
 
 @router.post("/upload/867")
@@ -355,10 +512,6 @@ async def get_billing_period(
     return result
 
 
-# A period with one of these flags can't be approved, one by one or in bulk.
-_APPROVE_BLOCKING = ("expired_contract", "contract_coverage_gap")
-
-
 @router.post("/periods/bulk-approve")
 async def bulk_approve_periods(
     body: dict = Body(...),
@@ -411,6 +564,66 @@ async def bulk_approve_periods(
         )
     await db.commit()
     return {"results": results, "succeeded": len(approve), "skipped": len(ids) - len(approve)}
+
+
+@router.post("/periods/bulk-generate")
+async def bulk_generate_periods(
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Ready to generate → Generate: approve each period (same checks as
+    approving one) and make its bill. A period still waiting for its 810 is
+    skipped (user, 2026-12-24). A draft or reviewed period is approved
+    first; an approved one only gets its bill. Exceptions found on the bill are
+    still checked at posting. One period that can't go is skipped with a reason;
+    each is committed on its own, so one failure never undoes the others."""
+    import json
+    from controllers.invoice_engine import generate_invoice
+    raw_ids = body.get("billing_period_ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise HTTPException(status_code=422, detail="billing_period_ids must be a non-empty list")
+    try:
+        ids = list(dict.fromkeys(int(i) for i in raw_ids))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="billing_period_ids must be numbers")
+
+    results = []
+    for bp_id in ids:
+        row = (await db.execute(
+            text("SELECT status, flags, has_810 FROM billing_periods WHERE id = :id FOR UPDATE"), {"id": bp_id}
+        )).first()
+        reason = None
+        if not row:
+            reason = f"Billing period {bp_id} not found"
+        else:
+            status, flags_raw, has_810 = row
+            flags = json.loads(flags_raw) if flags_raw else []
+            blocking = [f for f in flags if f in _APPROVE_BLOCKING]
+            if status not in ("draft", "reviewed", "approved"):
+                reason = f"Already {status}"
+            elif blocking:
+                reason = ("Blocked by " + ", ".join(f.replace("_", " ") for f in blocking)
+                          + ". Fix the contracts in enrollment, then revert the period.")
+            elif not has_810:
+                reason = "Waiting for the 810 (utility invoice); it can be generated once the 810 is in."
+        if reason:
+            await db.rollback()
+            results.append({"id": bp_id, "success": False, "reason": reason})
+            continue
+        if status != "approved":
+            await db.execute(text("UPDATE billing_periods SET status = 'approved' WHERE id = :id"), {"id": bp_id})
+            await db.commit()
+        r = await generate_invoice(bp_id, db)
+        if r.get("status") == "ok":
+            results.append({"id": bp_id, "success": True,
+                            "invoice_id": r["invoice_id"], "invoice_number": r["invoice_number"]})
+        else:
+            await db.rollback()
+            results.append({"id": bp_id, "success": False,
+                            "reason": f"Approved, but the bill wasn't made: {r.get('reason')}"})
+
+    ok = sum(1 for x in results if x["success"])
+    return {"results": results, "succeeded": ok, "skipped": len(results) - ok}
 
 
 @router.patch("/periods/{period_id}/status")

@@ -1,4 +1,5 @@
-"""Mass approve of billing periods: same checks as approving one, per-period results.
+"""Mass approve of billing periods (same checks as approving one, per-period results)
+(Ready to generate's list is tested in test_bulk_generate_periods).
 
 Uses a throwaway database (bulk_approve_test_tmp); the dev database is not touched.
 """
@@ -56,6 +57,7 @@ def test_bulk_approve():
                 assert why[3] == "Already approved" and why[4] == "Already invoiced"
                 assert "expired contract" in why[5] and "contract coverage gap" in why[6]
                 assert "not found" in why[99]
+
             # a new connection sees what was committed
             async with eng.connect() as c:
                 got = dict((await c.execute(text("SELECT id, status FROM billing_periods"))).fetchall())

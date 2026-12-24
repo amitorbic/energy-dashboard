@@ -106,7 +106,12 @@ def test_delivery_flow(db_session, monkeypatch):
     modes = {1: "Email", 2: "Print", 3: "PrintEmail", 4: None, 5: "Print", 6: "Email"}
 
     async def flow():
-        # the home has no bill_mode column yet: refused, nothing guessed
+        # a home table without the bill_mode column (before migration 087): refused, nothing guessed.
+        # The throwaway copy has the column once 087 is on the local DB, so take it out here.
+        has_col = (await db.execute(text("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                                         "AND TABLE_NAME = 'enrollment_masterroll' AND COLUMN_NAME = 'bill_mode'"))).scalar()
+        if has_col:
+            await db.execute(text("ALTER TABLE enrollment_masterroll DROP COLUMN bill_mode"))
         await db.execute(text("INSERT INTO enrollment_masterroll (batch_no, esi_id, customer_id, status) "
                               "VALUES ('T', 'E1', 'C1', 'active')"))
         await db.execute(text("INSERT INTO invoices (id, invoice_number, billing_period_id, esi_id, account_number, "
