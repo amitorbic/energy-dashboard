@@ -409,6 +409,63 @@ async def review_ready_to_generate(
             "open": list(prebill_exceptions.OPEN), "date_from": d_from, "date_to": d_to}
 
 
+@router.get("/review/generated")
+async def review_generated(
+    date_from: Optional[str] = Query(None, description="867 received from, YYYY-MM-DD"),
+    date_to: Optional[str] = Query(None, description="867 received to, YYYY-MM-DD"),
+    exception: Optional[str] = Query(None, description="Only bills with this exception; 'none' = no exceptions"),
+    limit: int = Query(2000, ge=1, le=5000),
+    db: AsyncSession = Depends(get_db),
+):
+    """Billing Review's Generated bucket: every bill made but not posted yet
+    (draft) whose 867 was received in the date range, with its after-billing
+    exceptions (controllers/postbill_exceptions) and the holds that stop it
+    posting (controllers/bill_exceptions.HOLD). counts covers every bill in
+    the range; rows are the ones with the picked exception."""
+    from controllers import postbill_exceptions as post
+    from controllers import bill_exceptions
+    d_from, d_to = _received_range(date_from, date_to)
+    rows = [dict(r) for r in (await db.execute(text("""
+        SELECT i.id, i.invoice_number, i.billing_period_id, i.esi_id, i.account_number,
+               i.invoice_date, i.due_date, i.total_amount, i.supplier_charge, i.tdsp_total,
+               i.tax_total, i.previous_balance, i.payments_total, i.amount_due,
+               bp.service_start, bp.service_end, bp.billing_days, bp.usage_kwh,
+               bp.energy_charge, bp.meter_fee, bp.contract_rate, bp.flags,
+               u.purpose, f.file_date AS received
+        FROM invoices i
+        JOIN billing_periods bp ON bp.id = i.billing_period_id
+        JOIN edi_867_usage u ON u.id = bp.edi_867_id
+        JOIN edi_files f ON f.id = u.edi_file_id
+        WHERE i.status = 'draft'
+          AND f.file_date BETWEEN :d_from AND :d_to
+        ORDER BY bp.service_end DESC, i.id DESC
+    """), {"d_from": d_from, "d_to": d_to})).mappings().fetchall()]
+
+    found = await post.exceptions_for(db, rows)
+    counts: dict = {}
+    picked = []
+    for r in rows:
+        holds = bill_exceptions.open_exceptions(r["flags"])
+        exc = holds + [e for e in found.get(r["id"], []) if e not in holds]
+        for e in exc:
+            counts[e] = counts.get(e, 0) + 1
+        if not exc:
+            counts["none"] = counts.get("none", 0) + 1
+        if exception is None or (exception == "none" and not exc) or exception in exc:
+            picked.append({
+                "id": r["id"], "invoice_number": r["invoice_number"],
+                "billing_period_id": r["billing_period_id"], "esi_id": r["esi_id"],
+                "service_start": r["service_start"], "service_end": r["service_end"],
+                "received": r["received"], "usage_kwh": r["usage_kwh"],
+                "total_amount": r["total_amount"], "amount_due": r["amount_due"],
+                "due_date": r["due_date"], "exceptions": exc, "holds": holds,
+            })
+    return {"rows": picked[:limit], "total": len(picked), "all": len(rows), "counts": counts,
+            "checks": [{"key": k, "number": n, "label": label} for k, n, label in post.CHECKS],
+            "holds": list(bill_exceptions.HOLD), "revert_only": list(bill_exceptions.REVERT_ONLY),
+            "open": post.OPEN, "date_from": d_from, "date_to": d_to}
+
+
 @router.get("/review/810-without-867")
 async def review_810_without_867(
     date_from: Optional[str] = Query(None),

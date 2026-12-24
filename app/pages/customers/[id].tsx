@@ -235,6 +235,9 @@ interface InvoiceRow {
   created_at: string | null;
   service_start: string | null;
   service_end: string | null;
+  posted_date: string | null;
+  master_bill_number: string | null;
+  market: string | null;
 }
 
 const TABS = [
@@ -292,6 +295,27 @@ const CustomerDetailPage = () => {
   const [invoicesLoading, setInvoicesLoading] = useState(false);
   const [invoicesLoaded, setInvoicesLoaded] = useState(false);
   const [postingId, setPostingId] = useState<number | null>(null);
+  const [pdfBusy, setPdfBusy] = useState<string | null>(null);
+  const [pdfError, setPdfError] = useState("");
+
+  // Bill PDF from the billing engine: a draft opens stamped DRAFT, a posted bill opens as sent.
+  const openBillPdf = async (invoiceId: number, master: boolean) => {
+    setPdfBusy(`${invoiceId}${master ? "m" : ""}`);
+    setPdfError("");
+    try {
+      const res = await api.get(`/billing-engine/invoices/${invoiceId}/${master ? "master-pdf" : "pdf"}`,
+        { responseType: "blob" });
+      window.open(URL.createObjectURL(res.data), "_blank");
+    } catch (e: any) {
+      let detail = e?.response?.data?.detail;
+      if (e?.response?.data instanceof Blob) {
+        try { detail = JSON.parse(await e.response.data.text()).detail; } catch { /* keep */ }
+      }
+      setPdfError(typeof detail === "string" ? detail : "Could not open the bill PDF.");
+    } finally {
+      setPdfBusy(null);
+    }
+  };
   const [invoiceMsg, setInvoiceMsg] = useState("");
   const [invoiceError, setInvoiceError] = useState(false);
   const [unpostConfirmId, setUnpostConfirmId] = useState<number | null>(null);
@@ -689,6 +713,7 @@ const CustomerDetailPage = () => {
         {activeTab === "Bills" && (
           <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
             <h2 className="text-white font-bold uppercase tracking-tight text-sm mb-4">Bills</h2>
+            {pdfError && <p className="text-red-400 text-xs mb-3">{pdfError}</p>}
             {invoicesLoading ? (
               <p className="text-slate-500 text-sm animate-pulse">Loading…</p>
             ) : invoices.length === 0 ? (
@@ -698,12 +723,15 @@ const CustomerDetailPage = () => {
                 <table className="w-full text-xs text-slate-300">
                   <thead>
                     <tr className="bg-slate-800 text-slate-400 uppercase text-xs">
-                      <th className="px-3 py-2 text-left">Bill Number</th>
+                      <th className="px-3 py-2 text-left">Bill No</th>
+                      <th className="px-3 py-2 text-left">Master Bill No</th>
                       <th className="px-3 py-2 text-left">Bill Date</th>
+                      <th className="px-3 py-2 text-left">Posted Date</th>
+                      <th className="px-3 py-2 text-left">Due Date</th>
                       <th className="px-3 py-2 text-left">Service Start</th>
                       <th className="px-3 py-2 text-left">Service End</th>
+                      <th className="px-3 py-2 text-left">Market</th>
                       <th className="px-3 py-2 text-right">Bill Amount</th>
-                      <th className="px-3 py-2 text-left">Due Date</th>
                       <th className="px-3 py-2 text-left">Status</th>
                       <th className="px-3 py-2 text-left">Actions</th>
                     </tr>
@@ -721,13 +749,16 @@ const CustomerDetailPage = () => {
                       return (
                         <tr key={inv.id} className="border-t border-slate-800 hover:bg-slate-800/40">
                           <td className="px-3 py-2 font-mono font-bold text-slate-200">{inv.invoice_number}</td>
+                          <td className="px-3 py-2 font-mono">{inv.master_bill_number || ""}</td>
                           <td className="px-3 py-2 font-mono whitespace-nowrap">{inv.invoice_date || "—"}</td>
+                          <td className="px-3 py-2 font-mono whitespace-nowrap">{inv.posted_date || ""}</td>
+                          <td className="px-3 py-2 font-mono whitespace-nowrap">{inv.due_date || "—"}</td>
                           <td className="px-3 py-2 font-mono whitespace-nowrap">{inv.service_start || "—"}</td>
                           <td className="px-3 py-2 font-mono whitespace-nowrap">{inv.service_end || "—"}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{inv.market || ""}</td>
                           <td className="px-3 py-2 text-right font-mono">
                             ${inv.total_amount.toFixed(2)}
                           </td>
-                          <td className="px-3 py-2 font-mono whitespace-nowrap">{inv.due_date || "—"}</td>
                           <td className="px-3 py-2">
                             <span className={`text-xs px-2 py-0.5 rounded ${badgeCls}`}>{inv.status}</span>
                           </td>
@@ -751,12 +782,23 @@ const CustomerDetailPage = () => {
                                   {unpostBusyId === inv.id ? "Unposting…" : "Unpost"}
                                 </button>
                               ) : null}
-                              <span
-                                title="PDF generation is not yet available"
-                                className="text-xs text-slate-600 cursor-not-allowed"
+                              <button
+                                onClick={() => openBillPdf(inv.id, false)}
+                                disabled={pdfBusy === `${inv.id}`}
+                                title={inv.status === "draft" ? "Draft: stamped DRAFT - NOT A BILL" : undefined}
+                                className="text-xs px-2 py-0.5 rounded bg-sky-900/60 text-sky-300 hover:bg-sky-800/60 disabled:opacity-50 transition-colors"
                               >
-                                View PDF (Not yet available)
-                              </span>
+                                {pdfBusy === `${inv.id}` ? "Opening…" : "View PDF"}
+                              </button>
+                              {customer?.cust_type === "Master" ? (
+                                <button
+                                  onClick={() => openBillPdf(inv.id, true)}
+                                  disabled={pdfBusy === `${inv.id}m`}
+                                  className="text-xs px-2 py-0.5 rounded bg-sky-900/60 text-sky-300 hover:bg-sky-800/60 disabled:opacity-50 transition-colors"
+                                >
+                                  {pdfBusy === `${inv.id}m` ? "Opening…" : "Master PDF"}
+                                </button>
+                              ) : null}
                             </div>
                           </td>
                         </tr>

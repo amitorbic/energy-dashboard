@@ -92,7 +92,9 @@ async def api_list_invoices_by_esi(
         SELECT i.id, i.invoice_number, i.billing_period_id, i.esi_id,
                i.invoice_date, i.due_date, i.total_amount,
                i.status, i.sent_at, i.paid_at, i.created_at,
-               bp.service_start, bp.service_end
+               bp.service_start, bp.service_end,
+               (SELECT DATE(MIN(l.created_at)) FROM account_ledger l
+                 WHERE l.invoice_id = i.id AND l.entry_type = 'invoice') AS posted_date
         FROM invoices i
         LEFT JOIN billing_periods bp ON bp.id = i.billing_period_id
         WHERE i.esi_id = :esi_id
@@ -102,17 +104,45 @@ async def api_list_invoices_by_esi(
         "id", "invoice_number", "billing_period_id", "esi_id",
         "invoice_date", "due_date", "total_amount",
         "status", "sent_at", "paid_at", "created_at",
-        "service_start", "service_end",
+        "service_start", "service_end", "posted_date",
     ]
+    market = (await db.execute(text("SELECT state FROM esi_id_master WHERE esi_id = :e LIMIT 1"),
+                               {"e": esi_id})).scalar()
+    masters = await _master_bill_numbers(db, esi_id)
     result = []
     for row in rows.fetchall():
         d = dict(zip(cols, row))
         for k in ("invoice_date", "due_date", "sent_at", "paid_at",
-                   "created_at", "service_start", "service_end"):
+                   "created_at", "service_start", "service_end", "posted_date"):
             if d[k] is not None:
                 d[k] = str(d[k])
+        # Master bill number: a master meter's bill is its own number; a sub's is the
+        # master meter's bill on the same bill date; blank for a meter on its own.
+        d["master_bill_number"] = (d["invoice_number"] if masters is None
+                                   else masters.get(d["invoice_date"]))
+        d["market"] = market
         result.append(d)
     return result
+
+
+async def _master_bill_numbers(db: AsyncSession, esi_id: str) -> Optional[dict]:
+    """None when this ESI ID is a master meter (its bills are the master bills);
+    else {bill date: master meter's bill number}, empty when it isn't a sub."""
+    mc = await bill_pdf.master_contract(db, esi_id)
+    if mc.get("cust_type") == "Master":
+        return None
+    if mc.get("cust_type") != "Sub":
+        return {}
+    r = await db.execute(text("""
+        SELECT i.invoice_date, i.invoice_number
+        FROM contract_renewal s
+        JOIN contract_renewal m ON m.cust_id = COALESCE(NULLIF(s.master_customer_id, ''), s.bill_to_id)
+             AND m.cust_type = 'Master' AND m.status = 'active'
+        JOIN invoices i ON i.esi_id = m.premise_id AND i.status <> 'void'
+        WHERE s.premise_id = :esi AND s.status = 'active' AND s.cust_type = 'Sub'
+        ORDER BY i.id
+    """), {"esi": esi_id})
+    return {str(d): n for d, n in r.all()}
 
 
 async def _post_one(db: AsyncSession, invoice_id: int, posted_by: str = "system") -> dict:

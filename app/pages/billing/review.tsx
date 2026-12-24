@@ -73,7 +73,34 @@ interface NoTransactions {
   days_since: number | null;
 }
 
-type BucketKey = "ready" | "unknown";
+interface GeneratedBill {
+  id: number;
+  invoice_number: string;
+  billing_period_id: number;
+  esi_id: string;
+  service_start: string;
+  service_end: string;
+  received: string;
+  usage_kwh: number | null;
+  total_amount: number;
+  amount_due: number;
+  due_date: string;
+  exceptions: string[];
+  holds: string[];
+}
+
+interface GeneratedData {
+  rows: GeneratedBill[];
+  total: number;
+  all: number;
+  counts: Record<string, number>;
+  checks: { key: string; number: number; label: string }[];
+  holds: string[];
+  revert_only: string[];
+  open: Record<string, string>;
+}
+
+type BucketKey = "ready" | "generated" | "unknown";
 type UnknownKey = "unmatched" | "charges" | "no867" | "quiet";
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -655,6 +682,212 @@ function ReadyToGenerate({ data, filter, onFilter, loading, onRefresh }: {
   );
 }
 
+// After-billing checks on bills made but not posted. Each is a flag: if the
+// bill is fine, post it; if not, revert, fix the cause and generate again.
+// Holds (red) stop posting until approved on the bill, or reverted.
+const HOLD_WORDS: Record<string, string> = {
+  sub_due_days_differ_from_master: "Sub due days differ (hold)",
+  contracts_cover_same_days: "Contracts cover same days (hold)",
+  no_customer_id: "No customer ID (hold)",
+  esi_has_two_active_customer_ids: "Two active customer IDs (hold)",
+  bundled_and_non_bundled_contracts: "Bundled and non-bundled (hold)",
+};
+
+function GeneratedBills({ data, filter, onFilter, loading, onRefresh }: {
+  data: GeneratedData | null;
+  filter: string;
+  onFilter: (f: string) => void;
+  loading: boolean;
+  onRefresh: () => Promise<void>;
+}) {
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [busy, setBusy]         = useState(false);
+  const [error, setError]       = useState("");
+  const [outcome, setOutcome]   = useState<Outcome | null>(null);
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => { setAdmin(isAdmin()); }, []);
+
+  const rows = data?.rows ?? [];
+  const counts = data?.counts ?? {};
+  const holds = new Set(data?.holds ?? []);
+  const open = data?.open ?? {};
+  const label = (f: string) => HOLD_WORDS[f] ?? data?.checks.find((c) => c.key === f)?.label ?? words(f);
+  const keys = [
+    ...(data?.holds ?? []).filter((f) => counts[f]),
+    ...(data?.checks ?? []).map((c) => c.key).filter((k) => !(k in open)),
+  ];
+
+  const chosen = rows.filter((r) => selected.has(r.id));
+  const allSelected = rows.length > 0 && chosen.length === rows.length;
+  const heldChosen = chosen.filter((r) => r.holds.length > 0).length;
+  const cols = 8;
+
+  const toggle = (id: number) => setSelected((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const toggleAll = () => setSelected((prev) => {
+    const next = new Set(prev);
+    for (const r of rows) { if (allSelected) next.delete(r.id); else next.add(r.id); }
+    return next;
+  });
+  const pickFilter = (f: string) => { onFilter(f); setSelected(new Set()); setOutcome(null); };
+
+  const run = async (verb: string, url: string, body: object, question: string, idOf: (r: GeneratedBill) => number) => {
+    if (!window.confirm(question)) return;
+    setBusy(true);
+    setError("");
+    setOutcome(null);
+    try {
+      const res = await api.post(url, body);
+      const labels = new Map(chosen.map((r) => [idOf(r), `${r.invoice_number} (${r.esi_id})`]));
+      const results: { id: number; success: boolean; reason?: string }[] = res.data.results;
+      setSelected(new Set());
+      setOutcome({
+        verb,
+        succeeded: res.data.succeeded,
+        skipped: results.filter((x) => !x.success)
+          .map((x) => ({ id: x.id, label: labels.get(x.id) ?? String(x.id), reason: x.reason ?? "" })),
+      });
+      await onRefresh();
+    } catch (e: any) {
+      const d = e?.response?.data?.detail;
+      setError(typeof d === "string" ? d : `${verb} failed.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const n = chosen.length;
+  const plural = n === 1 ? "" : "s";
+  const post = () => run("Posted", "/billing-engine/invoices/bulk-post", { invoice_ids: chosen.map((r) => r.id) },
+    `Post ${n} bill${plural}?\n\nPosted bills go on the customer's account and can be printed, mailed and emailed.` +
+    (heldChosen ? `\n\n${heldChosen} of them have a hold and will be skipped.` : ""), (r) => r.id);
+  const revert = () => run("Reverted", "/admin/billing-periods/bulk-revert",
+    { billing_period_ids: chosen.map((r) => r.billing_period_id) },
+    `Revert ${n} bill${plural}?\n\nEach bill is deleted and its period goes back to Ready to generate. ` +
+    "Fix the cause first, or the exception comes back.", (r) => r.billing_period_id);
+
+  const check = data?.checks.find((c) => c.key === filter);
+
+  return (
+    <div className="overflow-x-auto">
+      <div className="px-3 py-2.5 flex flex-wrap items-center gap-2 border-b" style={{ borderColor: "var(--ct-border-subtle)" }}>
+        <Chip active={filter === ALL} label="All" count={data?.all ?? 0} onClick={() => pickFilter(ALL)} />
+        <Chip active={filter === NONE} label="No exceptions" count={counts[NONE] ?? 0} onClick={() => pickFilter(NONE)} />
+        {keys.map((f) => (
+          <Chip key={f} active={filter === f} label={label(f)} count={counts[f] ?? 0}
+            warn={holds.has(f)} onClick={() => pickFilter(f)} />
+        ))}
+      </div>
+      {Object.keys(open).length > 0 && (
+        <div className="px-3 py-2 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-muted)" }}>
+          Not checked yet: {Object.entries(open).map(([k, why]) => `${label(k)} (${why})`).join(" · ")}
+        </div>
+      )}
+      <div className="px-3 py-2.5 flex flex-wrap items-center gap-3 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-muted)" }}>
+        <button
+          onClick={post}
+          disabled={busy || loading || n === 0}
+          className="px-3 py-1.5 rounded-[var(--r-sm)] font-medium disabled:opacity-40"
+          style={{ background: "var(--accent-light)", color: "#fff" }}
+        >
+          {busy ? "Working…" : `Post selected (${n})`}
+        </button>
+        {admin && (
+          <button
+            onClick={revert}
+            disabled={busy || loading || n === 0}
+            className="px-3 py-1.5 rounded-[var(--r-sm)] font-medium border disabled:opacity-40"
+            style={{ borderColor: "var(--ct-border-default)", color: "var(--ct-text-secondary)" }}
+          >
+            {`Revert selected (${n})`}
+          </button>
+        )}
+        <span>
+          {check ? `Check ${check.number} of the after-billing list. ` : ""}
+          {holds.has(filter) ? "A hold: approve it on the bill, or revert and fix the cause." :
+            "Pick an exception to check those bills. If they're fine, select all and post; if not, fix the cause and revert."}
+          {!admin && " Reverting needs an admin login."}
+        </span>
+      </div>
+      {data && data.total > rows.length && (
+        <div className="px-3 py-2 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-muted)" }}>
+          Showing the newest {rows.length} of {data.total} bills. Narrow the dates to see the rest.
+        </div>
+      )}
+      {error && (
+        <div className="px-3 py-2 text-xs" style={{ background: "var(--danger-light-tint)", color: "var(--danger-light)" }}>{error}</div>
+      )}
+      {outcome && (
+        <div className="px-3 py-2 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-secondary)" }}>
+          <p>{outcome.succeeded} {outcome.verb.toLowerCase()}, {outcome.skipped.length} skipped.</p>
+          {outcome.skipped.length > 0 && (
+            <ul className="mt-1 max-h-40 overflow-y-auto" style={{ color: "var(--danger-light)" }}>
+              {outcome.skipped.map((s) => <li key={s.id}>{s.label}: {s.reason}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+      <table className="w-full text-xs">
+        <thead className="border-b" style={{ background: "var(--ct-surface-hover)", borderColor: "var(--ct-border-subtle)" }}>
+          <tr>
+            <th className="px-3 py-2.5 text-left w-8">
+              <input type="checkbox" aria-label="Select all bills" checked={allSelected}
+                disabled={busy || loading || rows.length === 0} onChange={toggleAll} />
+            </th>
+            <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>Bill</th>
+            <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>ESI ID</th>
+            <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>Service Period</th>
+            <th className="px-3 py-2.5 text-right font-medium" style={{ color: "var(--ct-text-muted)" }}>Usage (kWh)</th>
+            <th className="px-3 py-2.5 text-right font-medium" style={{ color: "var(--ct-text-muted)" }}>Current</th>
+            <th className="px-3 py-2.5 text-right font-medium" style={{ color: "var(--ct-text-muted)" }}>Amount Due</th>
+            <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>Exceptions</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y" style={{ borderColor: "var(--ct-border-subtle)" }}>
+          {loading ? (
+            <EmptyRow cols={cols} msg="Loading…" />
+          ) : rows.length === 0 ? (
+            <EmptyRow cols={cols} msg="No bills waiting to post here." />
+          ) : (
+            rows.map((r) => (
+              <tr key={r.id} className="transition-colors hover:bg-[var(--ct-surface-hover)]">
+                <td className="px-3 py-2">
+                  <input type="checkbox" aria-label={`Select bill ${r.invoice_number}`}
+                    checked={selected.has(r.id)} disabled={busy || loading} onChange={() => toggle(r.id)} />
+                </td>
+                <td className="px-3 py-2 font-mono">
+                  <Link href={`/billing/periods/${r.billing_period_id}`} className="hover:underline" style={{ color: "var(--accent-light)" }}>
+                    {r.invoice_number}
+                  </Link>
+                </td>
+                <td className="px-3 py-2 font-mono" style={{ color: "var(--ct-text-secondary)" }}>{r.esi_id}</td>
+                <td className="px-3 py-2 whitespace-nowrap" style={{ color: "var(--ct-text-secondary)" }}>
+                  {period(r.service_start, r.service_end)}
+                </td>
+                <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>{fmt(r.usage_kwh, 2)}</td>
+                <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>{fmt(r.total_amount, 2)}</td>
+                <td className="px-3 py-2 text-right" style={{ color: "var(--ct-text-secondary)" }}>{fmt(r.amount_due, 2)}</td>
+                <td className="px-3 py-2">
+                  {r.exceptions.map((f) => (
+                    <span key={f}
+                      className={`inline-flex mr-1 mb-0.5 px-1.5 py-0.5 rounded text-xs font-medium border ${holds.has(f)
+                        ? "bg-red-50 text-red-700 border-red-200" : "bg-amber-50 text-amber-700 border-amber-200"}`}>
+                      {label(f)}
+                    </span>
+                  ))}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 // ── page ──────────────────────────────────────────────────────────────────────
 
 export default function BillingReviewPage() {
@@ -665,6 +898,7 @@ export default function BillingReviewPage() {
   const [dateFrom, setDateFrom]     = useState("");
   const [dateTo, setDateTo]         = useState("");
   const [filter, setFilter]         = useState<string>(ALL);
+  const [genFilter, setGenFilter]   = useState<string>(ALL);
   const [quietDays, setQuietDays]   = useState(30);
 
   const [unmatched, setUnmatched]   = useState<UnmatchedEsi[]>([]);
@@ -672,6 +906,7 @@ export default function BillingReviewPage() {
   const [no867, setNo867]           = useState<{ rows: No867[]; total: number }>({ rows: [], total: 0 });
   const [quiet, setQuiet]           = useState<{ rows: NoTransactions[]; total: number }>({ rows: [], total: 0 });
   const [ready, setReady]           = useState<ReadyData | null>(null);
+  const [generated, setGenerated]   = useState<GeneratedData | null>(null);
   const [loading, setLoading]       = useState(true);
   const [error, setError]           = useState("");
 
@@ -680,13 +915,15 @@ export default function BillingReviewPage() {
     setError("");
     const dates = { date_from: dateFrom || undefined, date_to: dateTo || undefined };
     try {
-      const [r1, r2, r3, r4, r5] = await Promise.all([
+      const [r1, r2, r3, r4, r5, r6] = await Promise.all([
         api.get("/billing-engine/review/unmatched-esi"),
         api.get("/billing-engine/review/unknown-charges"),
         api.get("/billing-engine/review/ready-to-generate", { params: { ...dates, exception: filter || undefined } }),
         api.get("/billing-engine/review/810-without-867", { params: dates }),
         api.get("/billing-engine/review/no-transactions", { params: { days: quietDays } }),
+        api.get("/billing-engine/review/generated", { params: { ...dates, exception: genFilter || undefined } }),
       ]);
+      setGenerated(r6.data);
       setUnmatched(r1.data);
       setUnknown(r2.data);
       setReady(r3.data);
@@ -700,13 +937,14 @@ export default function BillingReviewPage() {
     } finally {
       setLoading(false);
     }
-  }, [dateFrom, dateTo, filter, quietDays]);
+  }, [dateFrom, dateTo, filter, genFilter, quietDays]);
 
   useEffect(() => { loadAll(); }, [loadAll]);
 
   const unknownCount = unmatched.length + unknown.length + no867.total + quiet.total;
   const BUCKETS: { key: BucketKey; label: string; count: number }[] = [
     { key: "ready",   label: "Ready to generate", count: ready?.all ?? 0 },
+    { key: "generated", label: "Generated, not posted", count: generated?.all ?? 0 },
     { key: "unknown", label: "Unknown",           count: unknownCount },
   ];
   const dateInput = "px-2 py-1 rounded-[var(--r-sm)] border text-xs";
@@ -718,7 +956,7 @@ export default function BillingReviewPage() {
         <div>
           <h2 className="text-base font-semibold" style={{ color: "var(--ct-text-primary)" }}>Billing Review</h2>
           <p className="text-xs mt-0.5" style={{ color: "var(--ct-text-muted)" }}>
-            Check the exceptions, then generate the bills. Unknown holds what can&apos;t be billed yet.
+            Check the exceptions, then generate the bills. Check the generated bills, then post them. Unknown holds what can&apos;t be billed yet.
           </p>
         </div>
         <button
@@ -779,6 +1017,9 @@ export default function BillingReviewPage() {
         <div>
           {bucket === "ready" && (
             <ReadyToGenerate data={ready} filter={filter} onFilter={setFilter} loading={loading} onRefresh={loadAll} />
+          )}
+          {bucket === "generated" && (
+            <GeneratedBills data={generated} filter={genFilter} onFilter={setGenFilter} loading={loading} onRefresh={loadAll} />
           )}
           {bucket === "unknown" && (
             <>
