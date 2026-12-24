@@ -33,6 +33,7 @@ interface PendingRecord {
   enrol_type?: string | null;
   own_start?: string | null;
   effective_start_date?: string | null;
+  not_signed?: boolean;
 }
 
 interface HeldRecord {
@@ -112,6 +113,8 @@ function EnrollmentNav() {
     { label: "Batch History", href: "/enrollment/batches" },
     { label: "ERCOT Responses", href: "/enrollment/ercot" },
     { label: "Existing Customers", href: "/enrollment/existing" },
+    { label: "Master Accounts", href: "/enrollment/masters" },
+    { label: "Agent", href: "/enrollment/agent" },
   ];
   return (
     <div className="flex gap-1 border-b mb-5" style={{ borderColor: "var(--ct-border-default)" }}>
@@ -272,6 +275,7 @@ function RecordTable({
                 <td className="px-3 py-2 font-mono whitespace-nowrap">{rec.esiid || "—"}</td>
                 <td className="px-3 py-2 max-w-[180px] truncate" title={rec.customer_name}>
                   {rec.customer_name}
+                  {rec.not_signed && <div className="text-xs" style={{ color: "var(--amber-light)" }}>Not marked signed</div>}
                 </td>
                 <td className="px-3 py-2 whitespace-nowrap">
                   <span className="font-medium">{rec.broker_code}</span>

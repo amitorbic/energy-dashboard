@@ -41,6 +41,8 @@ function EnrollmentNav() {
     { label: "Batch History", href: "/enrollment/batches" },
     { label: "ERCOT Responses", href: "/enrollment/ercot" },
     { label: "Existing Customers", href: "/enrollment/existing" },
+    { label: "Master Accounts", href: "/enrollment/masters" },
+    { label: "Agent", href: "/enrollment/agent" },
   ];
   return (
     <div className="flex gap-1 border-b mb-5" style={{ borderColor: "var(--ct-border-default)" }}>

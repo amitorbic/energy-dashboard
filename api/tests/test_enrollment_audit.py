@@ -174,3 +174,28 @@ def test_audit_done_does_not_touch_the_engine(env):
     assert env.run(sheet.get_stats(env.db))["confirmations_unchecked"] == 0
     env.run(sheet.get_pending_confirmations(None, env.db))
     env.run(sheet.download_pending(env.db))
+
+
+def test_tax_choice_against_the_contract(env):
+    sids = [env.conf(E[0], tax_exempt="residential"), env.conf(E[1], tax_exempt="none"), env.conf(E[2])]
+    env.ercot(*sids)
+    tax = lambda: [(m["esi_id"], m["expected"]) for m in env.run(A.mismatches(env.db))["rows"]   # noqa: E731
+                   if m["what"] == "Tax exemption"]
+    assert not tax()
+    env.x("UPDATE contract_renewal SET grt_tax_exempt = 100 WHERE premise_id = :e", e=E[0])
+    env.x("UPDATE contract_renewal SET city_tax_exempt = 100 WHERE premise_id IN (:a, :b)", a=E[1], b=E[2])
+    assert sorted(tax()) == sorted([(E[0], "Residential: all except GRT and PUC"), (E[1], "Not exempt")])
+
+
+def test_a_certificate_is_always_listed_until_checked(env):
+    sid = env.conf(E[0], tax_exempt="certificate")
+    env.ercot(sid)
+    find = lambda: [m for m in env.run(A.mismatches(env.db))["rows"] if m["what"] == "Tax exemption"]   # noqa: E731
+    assert len(find()) == 1     # listed even with nothing set
+    env.x("UPDATE contract_renewal SET city_tax_exempt = 100 WHERE premise_id = :e", e=E[0])
+    [row] = find()
+    assert row["expected"].startswith("Certificate") and "CITY" in row["found"]
+    env.run(A.review(env.db, row["ref"], row["fingerprint"], "Checked", USER))
+    assert not find()
+    env.x("UPDATE contract_renewal SET county_tax_exempt = 100 WHERE premise_id = :e", e=E[0])
+    assert len(find()) == 1     # a later change lists it again

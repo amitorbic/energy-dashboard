@@ -19,7 +19,9 @@ TMP_DB = f"enroll_test_tmp_{os.getpid()}"   # own name, so test files can run si
 TABLES = ["enrollment_masterroll", "contract_renewal", "confirmation_log", "enrollment_batches",
           "enrollment_history", "customer_id_counter", "esi_id_master", "tdsp_meter_read_calendar",
           "account_ledger", "enrollment_start_dates", "ercot_responses", "edi_867_usage",
-          "billing_periods", "invoices", "plan_codes", "enrollment_audit_marks", "enrollment"]
+          "billing_periods", "invoices", "plan_codes", "enrollment_audit_marks", "enrollment",
+          "tax_jurisdiction_rates", "enrollment_agent_rules", "enrollment_agent_emails",
+          "collections_agent_settings", "broker", "confirmation_audit_log"]
 USER = {"user_id": 7, "username": "tester"}
 E = [f"104437200000001{i:02d}" for i in range(20)]
 TODAY = date.today()
@@ -118,7 +120,7 @@ def env():
         eng = loop.run_until_complete(setup())
     except Exception as e:
         loop.close()
-        pytest.skip(f"local database not ready (needs 085, 087 and 088 applied): {e}")
+        pytest.skip(f"local database not ready (needs 085, 087, 088 and 090 applied): {e}")
     db = AsyncSession(eng, expire_on_commit=False)
     yield Env(loop, db)
 
@@ -172,7 +174,6 @@ def test_bad_details_are_skipped_and_the_rest_enrolled(env):
     assert res["inserted"] == 4 and len(res["skipped"]) == 5 and env.checked(good) == 1
     assert not any(env.checked(b) for b in bad + [part])     # half-done stays in the list
     assert len({env.homes(e)[0]["customer_id"] for e in (E[1], E[2], E[3], E[8])}) == 4
-    assert any("Tax exempt" in n["reason"] for n in res["notes"])
     assert not any(env.homes(e) or env.contracts(e) for e in E[4:8])
 
 
@@ -292,3 +293,92 @@ def test_load_existing_customers(env):
         assert d["contract_start_date"] == past
     assert not env.homes(E[2]) and not env.homes(E[3])
     assert L.report(env.run(L.plan(env.db)))["to_create"] == 0
+
+
+def _flags(row, home=False):
+    names = ["mta_cda_tax_exempt" if home and f == "mtacda_tax_exempt" else f for f in C.TAX_FLAGS]
+    return [int(row[n] or 0) for n in names]        # city county state mta spdt spdt2 grt puc
+
+
+def test_tax_exemptions(env):
+    import base64
+    import io
+    import openpyxl
+    env.x("INSERT INTO tax_jurisdiction_rates (city_name, county_name, city_tax_rate, county_tax_rate, state_tax_rate,"
+          " transit_tax_rate, effective_from) VALUES ('HOUSTON', 'Harris', 0.01, 0, 0.0625, 0.01, '2020-01-01')")
+    home, cert = [100] * 6 + [0, 0], [100, 0, 100, 100, 0, 0, 0, 0]
+    sids = [env.conf(E[0], tax_exempt="residential"), env.conf(E[1], tax_exempt="Certificate"),
+            env.conf(E[2], tax_exempt="none"), env.conf(E[3])]
+    env.x("UPDATE esi_id_master SET city = 'Nowhere' WHERE esi_id = :e", e=E[4])
+    res = env.ercot(*sids, env.conf(E[4], tax_exempt="certificate"), env.conf(E[5], tax_exempt="maybe"))
+    for e, want in ((E[0], home), (E[1], cert), (E[2], [0] * 8), (E[3], [0] * 8), (E[4], [0] * 8)):
+        assert _flags(env.homes(e)[0], home=True) == want
+        assert [_flags(c) for c in env.contracts(e)] == [want, want]          # default too
+    assert [s["esi_id"] for s in res["skipped"]] == [E[5]] and "maybe" in res["skipped"][0]["reason"]
+    assert sum("not known" in n["reason"] for n in res["notes"]) == 1
+    # the sheet: city, county, state, GRT, PUC, MTA, SPDT, SPDT2
+    ws = openpyxl.load_workbook(io.BytesIO(base64.b64decode(res["file"]))).active
+    heads = [c.value for c in ws[2]]
+    rows = {str(r[heads.index("Premise_ID")]): r for r in ws.iter_rows(min_row=3, values_only=True)}
+    at = heads.index("tax_exempt1")
+    assert list(rows[E[0]][at:at + 8]) == [100, 100, 100, 0, 0, 100, 100, 100]
+    assert list(rows[E[1]][at:at + 8]) == [100, 0, 100, 0, 0, 100, 0, 0]
+    assert rows[E[0]][heads.index("Cust_Type")] == "StandAlone"
+
+
+def test_renewal_tax(env):
+    past, end = TODAY - timedelta(days=300), TODAY + timedelta(days=40)
+    env.contract(E[0], past, end, city_tax_exempt=100)
+    res = env.internal(env.conf(E[0], "Renewal", tax_exempt="none"))          # kept, with a note
+    assert _flags(env.contracts(E[0])[-1])[0] == 100 and any("on record" in n["reason"] for n in res["notes"])
+    env.contract(E[1], past, end)
+    env.internal(env.conf(E[1], "Renewal", tax_exempt="residential"))         # newly set
+    assert _flags(env.contracts(E[1])[-1]) == [100] * 6 + [0, 0]
+
+
+def _massroll(*rows):
+    import io
+    import openpyxl
+    wb = openpyxl.Workbook()
+    wb.active.append(["enrolment_queue"])
+    wb.active.append(["Batch_No", "Premise_ID", "Cust_Type", "Master_Id", "billto_cust_id"])
+    for r in rows:
+        wb.active.append(["B1", *r])
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+def test_masters_from_the_sheet(env):
+    from controllers import enrollment_masters as M
+    from starlette.datastructures import UploadFile
+    import io
+    env.ercot(env.conf(E[0], due_days=30), *[env.conf(e) for e in E[1:9]])
+    ids = {e: env.homes(e)[0]["customer_id"] for e in E[:9]}
+    data = _massroll(
+        (E[0], "Master", None, None), (E[1], "sub", ids[E[0]], None), (E[2], "Sub", None, ids[E[0]]),
+        (E[3], "StandAlone", None, None), (E[4], None, None, None),
+        (E[5], "Sub", ids[E[5]], None), (E[6], "Sub", ids[E[3]], None), (E[7], "Sub", ids[E[1]], None),
+        (E[8], "Sub", ids[E[0]], ids[E[1]]), (E[9], "Sub", ids[E[0]], None), (E[10], "Boss", None, None),
+        (E[11], "Sub", None, None), (int(E[1]), "Sub", ids[E[0]], None), (E[4], None, ids[E[0]], None))
+    up = lambda: UploadFile(io.BytesIO(data), filename="m.xlsx")   # noqa: E731
+    rep = env.run(R.check_masters(up(), env.db, USER))
+    assert (rep["masters"], rep["subs"], rep["untouched"], rep["due_days_differ"]) == (1, 2, 2, 2)
+    assert rep["problems"] == 9 and not env.homes(E[1])[0]["master_customer_id"]     # the check saved nothing
+    with pytest.raises(HTTPException) as e:
+        env.run(R.save_masters(up(), 99, env.db, USER))
+    assert e.value.status_code == 409
+    env.run(R.save_masters(up(), 3, env.db, USER))
+    for e_, kind, m in ((E[0], "Master", None), (E[1], "Sub", ids[E[0]]), (E[2], "Sub", ids[E[0]])):
+        for x in (*env.homes(e_), *env.contracts(e_)):
+            assert (x["cust_type"], x["master_customer_id"], x["bill_to_id"]) == (kind, m, m)
+    assert {c["due_days"] for c in env.contracts(E[1])} != {30}                      # never changed
+    assert len(env.q("SELECT id FROM enrollment_history WHERE event = 'master_set'")) == 3
+    again = env.run(R.check_masters(up(), env.db, USER))
+    assert again["to_change"] == 0 and again["already_set"] == 3
+    # a master with subs cannot become a sub; an unmarked or failed master is refused
+    res = M.report(env.run(M.plan(env.db, _massroll((E[3], "Master", None, None), (E[0], "Sub", ids[E[3]], None)))))
+    assert (res["masters"], res["subs"], res["problems"]) == (1, 0, 1)
+    with pytest.raises(HTTPException) as e:
+        env.run(R.check_masters(UploadFile(io.BytesIO(b"x"), filename="x"), env.db, USER))
+    assert e.value.status_code == 400

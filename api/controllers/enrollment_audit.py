@@ -110,6 +110,27 @@ class _Audit:
             "contract_serial": contract.get("serial"),
         })
 
+    # The confirmation's tax choice vs the contract. "None" on a Renewal or B&E
+    # keeps what the customer had, so it is not compared.
+    def taxes(self, conf: dict, c: dict, home: dict):
+        try:
+            choice = core.tax_choice(conf["tax_exempt"])
+        except EnrollmentError:
+            return
+        now = {f for f in core.TAX_FLAGS if _set(c[f])}
+        want = None
+        if choice == "residential" and now != set(core.TAX_FLAGS) - set(core.NEVER_EXEMPT):
+            want = "Residential: all except GRT and PUC"
+        elif choice == "certificate":
+            # What is exempt varies by certificate, so it is listed until a person marks it reviewed.
+            want = "Certificate: check the exemptions against it"
+        elif choice == "none" and now and _kind(conf) not in ("Renewal", "B&E"):
+            want = "Not exempt"
+        if want:
+            got = ", ".join(f.removesuffix("_tax_exempt").upper() for f in core.TAX_FLAGS if f in now)
+            self.add("terms", f"tax:{c['serial']}", "Tax exemption", want,
+                     f"{got} exempt" if got else "none set on the contract", home=home, contract=c, sid=conf["sid"])
+
     # Confirmation vs contract. What the engine changes on purpose is left
     # out: the start of a Renewal or a meter-read start, an end date cut by a
     # later contract or a move-out, and company defaults for blank fields.
@@ -141,10 +162,7 @@ class _Audit:
         if str(conf["billing_choice"] or "").lower() == "consolidated":
             differs("master", "Billed under account", _s(conf["linked_cust_id"]) or "blank",
                     _s(c["master_customer_id"]) or "blank")
-        tax = str(conf["tax_exempt"] or "").strip()
-        if tax.lower() not in ("", "none", "no", "n", "0") and not any(_set(c[k]) for k in core.TAX_FLAGS):
-            self.add("terms", f"tax:{c['serial']}", "Tax exemption", tax, "none set on the contract",
-                     home=home, contract=c, sid=conf["sid"])
+        self.taxes(conf, c, home)
         if enrolled:
             want, got = _decimal(conf["mill"]) or 0, home.get("mills") or 0
             differs("mill", "Mills", want, got, lambda v: _num(v) if v else "none")

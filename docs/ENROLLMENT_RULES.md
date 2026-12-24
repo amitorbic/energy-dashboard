@@ -173,7 +173,21 @@ Where this differs from the older sections below, this section is current.
 - Contract end date is saved and is exclusive: the next contract starts that day.
 - Due days and late fee % come from the confirmation; blank = company default.
 - Bundled: the rate includes TDSP charges. Billing side: `BILLING_ENGINE.md` §5.2.
-- A tax exemption on the confirmation shows a note; the 8 flags are not set yet.
+- Tax exemptions (built locally 2026-12-24, not live): the 8 flags are 100
+  (fully exempt) or 0 (not exempt), set from the confirmation.
+  * Residential: everything exempt except GRT and PUC.
+  * Certificate: the taxes that apply at the meter's city and county
+    (`tax_jurisdiction_rates`), never GRT or PUC. If the place is not known,
+    nothing is set and the enrollment shows a note.
+    Certificates vary, so the audit (Mismatches) lists every one until a person
+    checks it and marks it reviewed.
+  * None: not exempt. A Renewal or B&E that says none keeps what the customer had.
+  * MassRoll `tax_exempt1`-`tax_exempt8`: City, County, State, GRT, PUC, MTA,
+    SPDT, SPDT2.
+- Master and sub accounts (built locally 2026-12-24, not live): fill
+  `Cust_Type` and `Master_Id` (or `billto_cust_id`) in a MassRoll sheet and
+  upload it at Enrollment > Master Accounts. The check saves nothing; the save
+  stops if the count changed since the check. Due days are not changed.
 - Refused records stay in the pending list, each with its reason.
 - Every change is saved in `enrollment_history` with who and when.
 - Existing customers: Enrollment > Existing Customers. The check saves nothing;
@@ -246,6 +260,22 @@ Audit > Mismatches.
 
 ---
 
+## Enrollment agent (built locally 2026-12-24, not live)
+
+Pages: Agent (`/enrollment/agent`) and Agent Rulebook (`/enrollment/agent-rules`). Needs migration 090.
+
+- The agent lists the day's work, prepares batches, explains ERCOT rejects, answers staff questions and
+  drafts emails. A person approves each batch and each email. Approving an email does not send it.
+- It makes batches through the same engine calls as Pending Enrollment, so every rule above applies.
+- A reject shows ERCOT's own reason. What a code means comes only from the rulebook ("A13 means ...").
+- A rule is followed only after a manager approves it. Rules can change four settings: days before the
+  start that an enrollment is batched (30), days to wait for ERCOT's answer (3), write to the broker
+  (off), and whether the cloud AI may read staff questions (off).
+- It also tells what happened to a confirmation: saved, emailed, the boxes ticked on it (received/signed,
+  credit, executed, forwarded) and enrolled. It only reads these. Signed is a box staff tick; no signature
+  is collected. When it is not ticked, Pending Enrollment and the agent's batches warn; nothing is blocked.
+- The cloud AI never gets a question with an email address or a long number in it.
+
 ## Implementation Status (as of 2026-09-21)
 
 ### Done
@@ -299,8 +329,6 @@ Audit > Mismatches.
   "Type of Contract" dropdown only offers New/Renewal); scope covers the 
   account-picker UI, a billing-choice field, and wiring the linkage 
   through `_build_row()` / the `contract_renewal` INSERT — see Build Plan #9
-- Tax/exemption data consistency (blank in MassRoll xlsx, unwritten in 
-  internal batch — see Build Plan #12)
 - Internal batch field completeness (missing contract_end_date, term, 
   tax-exempt columns, and more — see Build Plan #13)
 - Operational exception handling / retry visibility (no logging, no 
@@ -514,21 +542,8 @@ Built 2026-12-24, see "After an enrollment is sent" above. The contract form sti
 ### 11. going_final lifecycle — DONE (2026-12-24)
 Built 2026-12-24, see "After an enrollment is sent" above.
 
-### 12. Tax/exemption data consistency across every path — READY
-- [ ] Confirmed gap: the MassRoll xlsx (`_build_row()`) never populates 
-      `tax_exempt1`-`tax_exempt8`, even though `cl.tax_exempt` is fetched 
-      from confirmation_log — those 8 columns are always blank in the 
-      generated file
-- [ ] Confirmed gap: `/create-internal-batch`'s INSERT into 
-      contract_renewal writes none of the table's 8 tax-exempt columns 
-      (`city_tax_exempt`, `county_tax_exempt`, `state_tax_exempt`, 
-      `mtacda_tax_exempt`, `spdt_tax_exempt`, `spdt2_tax_exempt`, 
-      `grt_tax_exempt`, `puc_tax_exempt`) despite invoice_engine.py 
-      reading them for billing — a Renewal/B&E/Assignment run through the 
-      internal batch silently loses any tax-exempt flag
-- [ ] Map confirmation_log's tax exemption data into both paths 
-      consistently (need to confirm what `cl.tax_exempt` actually encodes 
-      — single flag vs. per-category — before mapping to 8 columns)
+### 12. Tax/exemption data consistency across every path — DONE LOCALLY (2026-12-24)
+Built, not live yet. See "Homes, customer IDs and contracts" above.
 
 ### 13. Internal batch completeness for all fields used by MassRoll — READY
 - [ ] Confirmed gap: `/create-internal-batch`'s contract_renewal INSERT 
@@ -537,7 +552,7 @@ Built 2026-12-24, see "After an enrollment is sent" above.
       Renewal/B&E alignment guard itself reads back later for the *next* 
       renewal; term is the entire point of a Renewal/B&E)
 - [ ] Also missing vs. what the MassRoll xlsx path collects: SSN, phone1/2, 
-      deposit fields, credit fields, the 8 tax-exempt columns (see #12)
+      deposit fields, credit fields
 - [ ] Audit contract_renewal's full column list against confirmation_log's 
       available fields and extend the INSERT accordingly
 

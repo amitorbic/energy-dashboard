@@ -32,6 +32,8 @@ OPEN = ("pending", "submitted")
 EXISTING_BATCH = "EXISTING"
 TAX_FLAGS = ("city_tax_exempt", "county_tax_exempt", "state_tax_exempt", "mtacda_tax_exempt",
              "spdt_tax_exempt", "spdt2_tax_exempt", "grt_tax_exempt", "puc_tax_exempt")
+# Always charged, whatever the confirmation says (user, 2026-12-24).
+NEVER_EXEMPT = ("grt_tax_exempt", "puc_tax_exempt")
 
 
 class EnrollmentError(Exception):
@@ -226,6 +228,66 @@ async def master_due_days(db: AsyncSession, master_id: str) -> Optional[int]:
     return int(v) if v is not None else None
 
 
+def tax_choice(raw) -> Optional[str]:
+    """The confirmation's tax choice: none, residential or certificate.
+    None if it is blank (older confirmations have no answer)."""
+    v = str(raw or "").strip().lower()
+    if v in ("", "none", "no", "n", "0"):
+        return "none" if v else None
+    if v in ("residential", "certificate"):
+        return v
+    raise EnrollmentError(f"Unknown tax exemption '{str(raw)[:60]}' on the confirmation")
+
+
+async def local_taxes(db: AsyncSession, city, county) -> Optional[set]:
+    """The tax flags of the taxes charged at this city and county, from the
+    state's rates. None if the place is not in the rates or is ambiguous."""
+    if not _s(city) or not _s(county):
+        return None
+    r = await db.execute(text("""
+        SELECT effective_from, city_tax_rate, county_tax_rate, state_tax_rate,
+               COALESCE(transit_tax_rate, 0) + COALESCE(transit2_tax_rate, 0), spdt_tax_rate, spdt2_tax_rate
+        FROM tax_jurisdiction_rates
+        WHERE UPPER(TRIM(city_name)) = UPPER(TRIM(:city)) AND UPPER(TRIM(county_name)) = UPPER(TRIM(:county))
+          AND effective_from <= CURDATE() AND (effective_to IS NULL OR effective_to > CURDATE())
+        ORDER BY effective_from DESC
+    """), {"city": city, "county": county})
+    rows = r.all()
+    places = {tuple(bool(v and Decimal(str(v)) > 0) for v in m[1:]) for m in rows if m[0] == rows[0][0]}
+    if len(places) != 1:
+        return None
+    return {f for f, on in zip(TAX_FLAGS, places.pop()) if on}
+
+
+async def tax_flags(db: AsyncSession, raw, city, county) -> tuple[Optional[dict], list]:
+    """({flag: 100 or 0}, notes) for a confirmation: 100 = fully exempt,
+    0 = not exempt. No flags when the confirmation has no answer.
+      residential: everything except GRT and PUC
+      certificate: the taxes charged where the meter is, except GRT and PUC"""
+    choice = tax_choice(raw)
+    if choice is None:
+        return None, []
+    exempt, notes = set(), []
+    if choice == "residential":
+        exempt = set(TAX_FLAGS) - set(NEVER_EXEMPT)
+    elif choice == "certificate":
+        here = await local_taxes(db, city, county)
+        if here is None:
+            notes.append("Certificate tax exempt, but the taxes at this city and county are not known: "
+                         "no exemption is set, a person must set it on the contract")
+        else:
+            exempt = here - set(NEVER_EXEMPT)
+            notes.append("Certificate tax exempt: exemptions set from the meter's location, "
+                         "check them against the certificate")
+    return {f: 100 if f in exempt else 0 for f in TAX_FLAGS}, notes
+
+
+def home_tax(flags: dict) -> dict:
+    """Contract tax flags under the home's column names, as 100 or 0."""
+    return {("mta_cda_tax_exempt" if f == "mtacda_tax_exempt" else f):
+            100 if (_decimal(flags.get(f)) or 0) > 0 else 0 for f in TAX_FLAGS}
+
+
 async def terms(db: AsyncSession, rec: dict, start: Optional[date]) -> dict:
     """The contract terms on a confirmation, checked. Raises EnrollmentError
     instead of saving a contract that billing could not use."""
@@ -239,10 +301,7 @@ async def terms(db: AsyncSession, rec: dict, start: Optional[date]) -> dict:
         raise EnrollmentError("Contract rate is missing or not a number")
     due, pct = rec.get("due_days"), rec.get("late_fee_pct")
     notes = []
-    tax = str(rec.get("tax_exempt") or "").strip()
-    if tax and tax.lower() not in ("none", "no", "n", "0"):
-        notes.append(f"Tax exempt on the confirmation ({tax[:60]}): exemptions are not set, "
-                     "a person must set them on the contract")
+    tax_choice(rec.get("tax_exempt"))   # an unknown answer stops the enrollment
     master = None
     if str(rec.get("billing_choice") or "").lower() == "consolidated":
         master = _s(rec.get("linked_cust_id"))
@@ -300,7 +359,7 @@ async def add_contract(db: AsyncSession, esi_id: str, cust_id: str, status: str,
         "plan_id": _s(rec.get("plan_id")), "comm_rate": _s(rec.get("commission")),
         "other_charge": str(t["meter_fee"]),
         "cust_type": t["cust_type"], "master_customer_id": t["master"], "bill_to_id": t["master"],
-        "due_days": t["due_days"], "late_fee_pct": t["late_fee_pct"], **party,
+        "due_days": t["due_days"], "late_fee_pct": t["late_fee_pct"], **t["tax"], **party,
     })
 
 
@@ -367,7 +426,7 @@ def existing_home_row(esi_id: str, cur: dict, cust_id: str) -> dict:
         "due_days": cur.get("due_days"), "late_fee_pct": cur.get("late_fee_pct"),
         "premise_county": cur.get("premise_county"), "bundled": cur.get("bundled") or 0,
         "master_customer_id": _s(cur.get("master_customer_id")), "cust_type": _s(cur.get("cust_type")),
-        "bill_mode": bill_mode(cur.get("bill_mode")),
+        "bill_mode": bill_mode(cur.get("bill_mode")), **home_tax(cur),
     }
 
 
@@ -438,6 +497,9 @@ async def enroll_new(db: AsyncSession, rec: dict, kind: str, start: Optional[dat
     party = _party(rec, meter)
     if not meter:
         t["notes"].append("ESI ID is not in the ERCOT ESI ID list: service address and county are blank")
+    flags, tax_notes = await tax_flags(db, rec.get("tax_exempt"), party["premise_city"], party["premise_county"])
+    t["tax"] = flags or dict.fromkeys(TAX_FLAGS, 0)
+    t["notes"] += tax_notes
 
     cust_id = (await next_customer_ids(db))[0]
     home = {
@@ -456,13 +518,14 @@ async def enroll_new(db: AsyncSession, rec: dict, kind: str, start: Optional[dat
         "bundled": t["bundled"], "due_days": t["due_days"], "late_fee_pct": t["late_fee_pct"],
         "premise_county": party["premise_county"], "master_customer_id": t["master"],
         "cust_type": t["cust_type"], "bill_mode": "print" if rec.get("paper_bill") else "email",
+        **home_tax(t["tax"]),
     }
     home["id"] = await _insert(db, "enrollment_masterroll", home)
     # Default first: when both start on the same day, billing reads the terms
     # of the later row, which must be the real contract.
     await add_default_contract(db, esi_id, cust_id, "pending", batch_no, t["start"], party, {
         "cust_type": t["cust_type"], "master_customer_id": t["master"], "bill_to_id": t["master"],
-        "due_days": t["due_days"], "late_fee_pct": t["late_fee_pct"]})
+        "due_days": t["due_days"], "late_fee_pct": t["late_fee_pct"], **t["tax"]})
     serial = await add_contract(db, esi_id, cust_id, "pending", batch_no, party, t, rec)
     await log(db, user, "enrolled", home, None, "pending", serial, f"{kind}; {us_date(t['start'])} to {us_date(t['end'])}")
     return {"home": home, "contract_serial": serial, "notes": t["notes"], "terms": t}
@@ -535,6 +598,18 @@ async def enroll_existing(db: AsyncSession, rec: dict, kind: str, submitted: Opt
         if t["master"] and t["cust_type"].lower() == "sub" and rec.get("due_days") is None:
             due = await master_due_days(db, t["master"])
             t["due_days"] = due if due is not None else t["due_days"]
+    # An exemption on the new confirmation is set; "none" or no answer keeps
+    # what is on record, with a note if the two do not agree.
+    flags, tax_notes = await tax_flags(db, rec.get("tax_exempt"), party["premise_city"], party["premise_county"])
+    on_record = {k: base.get(k) or 0 for k in TAX_FLAGS}
+    if flags and any(flags.values()):
+        t["tax"] = flags
+    else:
+        t["tax"] = on_record
+        if flags and any((_decimal(v) or 0) > 0 for v in on_record.values()):
+            tax_notes.append("The confirmation says not tax exempt, but the customer has exemptions on record: "
+                             "they are kept, check them")
+    t["notes"] += tax_notes
     # A meter whose default contract was never created gets it now (default
     # before contract, see enroll_new).
     r = await db.execute(text(
@@ -543,13 +618,10 @@ async def enroll_existing(db: AsyncSession, rec: dict, kind: str, submitted: Opt
         {"e": esi_id, "c": home["customer_id"]})
     if not r.first():
         await add_default_contract(db, esi_id, home["customer_id"], "active", batch_no, t["start"], party, {
-            **{k: base.get(k) for k in TAX_FLAGS}, "cust_type": t["cust_type"],
+            **t["tax"], "cust_type": t["cust_type"],
             "master_customer_id": t["master"], "bill_to_id": t["master"],
             "due_days": t["due_days"], "late_fee_pct": t["late_fee_pct"]})
     serial = await add_contract(db, esi_id, home["customer_id"], "active", batch_no, party, t, rec)
-    await db.execute(text(
-        f"UPDATE contract_renewal SET {', '.join(f'{k} = :{k}' for k in TAX_FLAGS)} WHERE serial = :s"
-    ), {**{k: base.get(k) or 0 for k in TAX_FLAGS}, "s": serial})
     await log(db, user, "contract_added", home, "active", "active", serial,
               f"{kind}; {us_date(t['start'])} to {us_date(t['end'])}", rec.get("sid"), str(batch_no))
     return {"home": home, "contract_serial": serial, "notes": t["notes"], "terms": t}

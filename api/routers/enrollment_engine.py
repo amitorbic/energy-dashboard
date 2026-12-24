@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import bindparam, text
 from utils.database import get_db
 from controllers import enrollment_core as core
 from controllers import enrollment_lifecycle as lifecycle
 from controllers import enrollment_load
+from controllers import enrollment_masters
 from controllers.enrollment_core import EnrollmentError
 from middleware.auth import require_auth
 from pydantic import BaseModel, Field
@@ -236,6 +237,8 @@ _COL = {
     "batch_file_name": 2,
     "source":          3,
     "serial_no":       5,
+    "cust_type":       14,
+    "master_id":       15,
     "agent_code":      17,
     "premise_id":      18,
     "plan_group":      19,
@@ -258,6 +261,7 @@ _COL = {
     "cust_ref_id":     46,
     "billto_cust_id":  47,
     "cust_bill_mode":  51,
+    "tax_exempt1":     52,
     "contract_ind":   103,
     "contract_no":    104,
     "contract_date":  106,
@@ -272,8 +276,20 @@ _COL = {
 }
 
 
-def _build_row(rec: dict, batch_no: int, serial: int) -> list:
+# tax_exempt1..8 in the sheet, in the order of the customer's contract screen
+# (user, 2026-12-24). 100 = fully exempt, 0 = not exempt.
+_SHEET_TAXES = ("city_tax_exempt", "county_tax_exempt", "state_tax_exempt", "grt_tax_exempt",
+                "puc_tax_exempt", "mtacda_tax_exempt", "spdt_tax_exempt", "spdt2_tax_exempt")
+
+
+def _build_row(rec: dict, batch_no: int, serial: int, t: Optional[dict] = None) -> list:
+    """One line of the sheet. `t` = the contract terms saved for this meter."""
     row = [""] * 128
+    if t:
+        for i, flag in enumerate(_SHEET_TAXES):
+            row[_COL["tax_exempt1"] - 1 + i] = t["tax"][flag]
+        row[_COL["cust_type"] - 1] = t["cust_type"]
+        row[_COL["master_id"] - 1] = t["master"] or ""
 
     try:
         rate = round(float(str(rec.get("contract_rate") or "0")) / 100, 6)
@@ -444,7 +460,7 @@ async def get_pending(
                 cl.start_date, cl.term, cl.contract_rate, cl.meter_fees, cl.lmp,
                 cl.tax_exempt, cl.customer_email, cl.contract_no, cl.date_modified,
                 cl.commission, cl.type_of_contract, cl.bundled, cl.plan_group,
-                cl.asap, cl.meter_read, cl.pmvi, cl.mvi, cl.switch_flag
+                cl.asap, cl.meter_read, cl.pmvi, cl.mvi, cl.switch_flag, cl.contract_received
             FROM confirmation_log cl
             WHERE {where}
             ORDER BY cl.date_modified DESC
@@ -480,6 +496,7 @@ async def get_pending(
         row["priority_code"] = row.get("_priority_code")
         row["date_note"] = row.get("_date_note")
         row["date_warning"] = row.get("_date_error")
+        row["not_signed"] = not row.pop("contract_received", None)   # a warning only, it blocks nothing
         for k in ("_effective_date", "_duns", "_priority_code", "_date_note", "_date_error"):
             row.pop(k, None)
 
@@ -514,6 +531,7 @@ async def get_pending(
             "sid": r.get("sid"),
             "esiid": r.get("esiid"),
             "customer_name": r.get("customer_name"),
+            "type_of_contract": r.get("type_of_contract"),
             "start_date": r["_effective_date"].isoformat(),
             "own_start": r["own_start"],
             "sends_on": (r["_effective_date"] - timedelta(days=FUTURE_DAYS)).isoformat(),
@@ -688,8 +706,8 @@ async def generate_masterroll(
     ws.cell(row=1, column=1, value="enrolment_queue")
     for col_idx, header in enumerate(_HEADERS, start=1):
         ws.cell(row=2, column=col_idx, value=header)
-    for serial, (rec, _res) in enumerate(out["done"], start=1):
-        for col_idx, value in enumerate(_build_row(rec, batch_no, serial), start=1):
+    for serial, (rec, res) in enumerate(out["done"], start=1):
+        for col_idx, value in enumerate(_build_row(rec, batch_no, serial, res["terms"]), start=1):
             if value != "":
                 ws.cell(row=serial + 2, column=col_idx, value=value)
     buffer = io.BytesIO()
@@ -1077,3 +1095,45 @@ async def load_existing_customers(
     payload: dict = Depends(require_auth),
 ):
     return await _change(db, enrollment_load.load(db, body.expected, payload))
+
+
+# ── Master and sub accounts, from a filled MassRoll sheet ────────────────────
+
+_MAX_SHEET = 20 * 1024 * 1024
+
+
+async def _sheet(file: UploadFile) -> bytes:
+    data = await file.read(_MAX_SHEET + 1)
+    if len(data) > _MAX_SHEET:
+        raise HTTPException(status_code=413, detail="The file is larger than 20 MB")
+    return data
+
+
+@router.post("/masters/check")
+async def check_masters(
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    payload: dict = Depends(require_auth),
+):
+    """What the sheet would change. Saves nothing."""
+    try:
+        return enrollment_masters.report(await enrollment_masters.plan(db, await _sheet(file)))
+    except EnrollmentError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/masters/save")
+async def save_masters(
+    file: UploadFile = File(...),
+    expected: int = Form(...),
+    db: AsyncSession = Depends(get_db),
+    payload: dict = Depends(require_auth),
+):
+    return await _change(db, enrollment_masters.save(db, await _sheet(file), expected, payload))
+
+
+# ── The enrollment agent ──────────────────────────────────────────────────────
+
+from routers import enrollment_agent as _agent  # noqa: E402  (it uses this file's functions)
+
+router.include_router(_agent.router)
