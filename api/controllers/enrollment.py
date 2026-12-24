@@ -11,6 +11,8 @@ from fastapi import UploadFile
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from controllers.enrollment_audit import DONE_SIDS, mark
+
 
 # ── helpers ────────────────────────────────────────────────────────────────────
 
@@ -559,9 +561,10 @@ async def get_stats(db: AsyncSession) -> dict:
         "WHERE enroll_check = 0 AND type LIKE 'enrollment'"
     ))).scalar()
 
-    confirmations_unchecked = (await db.execute(text("""
+    confirmations_unchecked = (await db.execute(text(f"""
         SELECT COUNT(*) FROM confirmation_log
         WHERE enroll_check = 0
+          AND sid NOT IN ({DONE_SIDS})
           AND (type_of_contract LIKE 'New' OR type_of_contract LIKE 'Addition')
           AND date_modified >= :start
     """), {'start': start})).scalar()
@@ -761,11 +764,11 @@ async def download_pending(db: AsyncSession) -> bytes:
     from openpyxl.styles import PatternFill, Font
 
     start = '1341100800'
-    all_confs = (await db.execute(text("""
+    all_confs = (await db.execute(text(f"""
         SELECT * FROM confirmation_log
         WHERE date_modified >= :start
           AND (type_of_contract LIKE 'New' OR type_of_contract LIKE 'Addition')
-          AND enroll_check <> 1
+          AND enroll_check <> 1 AND sid NOT IN ({DONE_SIDS})
         ORDER BY SUBSTRING(start_date,7,4), SUBSTRING(start_date,1,2),
                  SUBSTRING(start_date,4,2)
     """), {'start': start})).fetchall()
@@ -1049,29 +1052,30 @@ async def get_pending_confirmations(
     """
     Replication of confirmations_report_enrollment.php lines 33-173.
 
-    1. All confirmation_log (New/Addition, enroll_check<>1).
+    1. All confirmation_log (New/Addition, not enrolled by the engine and
+       not marked done in the audit).
     2. SIDs that already have a matching enrollment via fuzzy JOIN.
     3. Return step-1 rows NOT in step-2.
     """
     start = '1341100800'
 
     if search_text:
-        all_confs = (await db.execute(text("""
+        all_confs = (await db.execute(text(f"""
             SELECT * FROM confirmation_log
             WHERE date_modified >= :start
               AND (type_of_contract LIKE 'New' OR type_of_contract LIKE 'Addition')
-              AND enroll_check <> 1
+              AND enroll_check <> 1 AND sid NOT IN ({DONE_SIDS})
               AND customer_name LIKE :search
             ORDER BY SUBSTRING(start_date, 7, 4),
                      SUBSTRING(start_date, 1, 2),
                      SUBSTRING(start_date, 4, 2)
         """), {'start': start, 'search': f'%{search_text}%'})).fetchall()
     else:
-        all_confs = (await db.execute(text("""
+        all_confs = (await db.execute(text(f"""
             SELECT * FROM confirmation_log
             WHERE date_modified >= :start
               AND (type_of_contract LIKE 'New' OR type_of_contract LIKE 'Addition')
-              AND enroll_check <> 1
+              AND enroll_check <> 1 AND sid NOT IN ({DONE_SIDS})
             ORDER BY SUBSTRING(start_date, 7, 4),
                      SUBSTRING(start_date, 1, 2),
                      SUBSTRING(start_date, 4, 2)
@@ -1542,11 +1546,12 @@ async def toggle_additional_esid_check(
 # ── approve enrollment (clear_enrollment_report.php) ─────────────────────────
 
 
-async def approve_enrollment(esid: str, payload, db: AsyncSession) -> dict:
+async def approve_enrollment(esid: str, payload, db: AsyncSession, username: str) -> dict:
     """
     Replication of clear_enrollment_report.php lines 8-38.
     type='confirmation': UPDATE enrollment enroll_check=1
-                         UPDATE confirmation_log enroll_check=1
+                         and mark the confirmation done in the audit
+                         (confirmation_log.enroll_check is the engine's)
     other:               UPDATE enrollment enroll_check=1 only
     """
     exists_e = (await db.execute(
@@ -1566,10 +1571,7 @@ async def approve_enrollment(esid: str, payload, db: AsyncSession) -> dict:
             text("UPDATE enrollment SET enroll_check = 1 WHERE esid LIKE :esid"),
             {'esid': esid}
         )
-        await db.execute(
-            text("UPDATE confirmation_log SET enroll_check = 1 WHERE sid = :sid"),
-            {'sid': payload.sid}
-        )
+        await mark(db, 'confirmation', str(int(payload.sid)), username)
     else:
         await db.execute(
             text("UPDATE enrollment SET enroll_check = 1 WHERE esid LIKE :esid"),
@@ -1613,19 +1615,17 @@ async def action_enrollment(esid: str, payload, db: AsyncSession) -> dict:
 # ── dismiss confirmation (delete_confirmation_enrollment.php) ─────────────────
 
 
-async def dismiss_confirmation(sid: int, db: AsyncSession) -> dict:
+async def dismiss_confirmation(sid: int, db: AsyncSession, username: str) -> dict:
     """
     Replication of delete_confirmation_enrollment.php lines 6-11.
-    Sets enroll_check=1 (not a DELETE — PHP naming is misleading).
+    Marks it done in the audit only (not a DELETE — PHP naming is misleading).
+    It stays in the engine's Pending Enrollment until it is enrolled there.
     """
     existing = (await db.execute(
         text("SELECT sid FROM confirmation_log WHERE sid = :sid"), {'sid': sid}
     )).fetchone()
     if not existing:
         return {'result': 0}
-    await db.execute(
-        text("UPDATE confirmation_log SET enroll_check = 1 WHERE sid = :sid"),
-        {'sid': sid}
-    )
+    await mark(db, 'confirmation', str(sid), username)
     await db.commit()
     return {'result': 1}

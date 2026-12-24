@@ -284,6 +284,18 @@ class ApproveRequest(BaseModel):
     type: str                       # 'confirmation' or 'template'
 
 
+# ── audit mismatches: a person reviewed one difference ──────────────────────
+
+class AuditReviewRequest(BaseModel):
+    ref: str                        # the mismatch, as the list gave it
+    fingerprint: str                # its values, as the list gave them
+    note: str
+
+
+class AuditUndoRequest(BaseModel):
+    ref: str
+
+
 # ── delete_enrollment.php: type = 'delete' (soft) or 'update' (admin clear) ──
 
 class ActionRequest(BaseModel):

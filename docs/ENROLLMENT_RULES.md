@@ -181,7 +181,7 @@ Where this differs from the older sections below, this section is current.
 
 ---
 
-## After an enrollment is sent (built locally 2026-12-24, not live)
+## After an enrollment is sent (live 2026-12-24)
 
 Code: `api/controllers/enrollment_lifecycle.py`, `api/run_enrollment_daily.py`;
 migration 087. Screen: Enrollment > ERCOT Responses.
@@ -226,6 +226,26 @@ the check.
 
 ---
 
+## Enrollment audit (built locally 2026-12-24, not live)
+
+Code: `api/controllers/enrollment_audit.py`; migration 088. Screen: Enrollment
+Audit > Mismatches.
+
+- Compares the confirmation, enrollment, ERCOT response, contract and first
+  bill, and lists only what differs. It changes none of them.
+- Waits 3 days before reporting a missing step, and 35 days for a first bill.
+- For loaded existing customers a missing bill is reported, but the first bill
+  is not compared.
+- ESI IDs with a contract but no enrollment are counted, not compared.
+- "Reviewed" needs a reason and can be undone. A reviewed difference comes back
+  if either value changes.
+- The spreadsheet upload stays, for enrollments done in an outside system.
+- Approving or dismissing a confirmation in the audit is saved in
+  `enrollment_audit_marks`. It no longer sets `enroll_check`, so the
+  confirmation stays in Pending Enrollment.
+
+---
+
 ## Implementation Status (as of 2026-09-21)
 
 ### Done
@@ -261,7 +281,7 @@ the check.
 - Fee capture/charging for Self Selected Switch and Move-in (one-time 
   switch/move-in fee mentioned in the Enrollments Guide tab) — this is a 
   post-enrollment/billing concern, not part of the enrollment engine
-- going_final / EDI ingestion (see Pending list below)
+- Reading a REP's own ERCOT response files (see Build Plan #8)
 
 ---
 

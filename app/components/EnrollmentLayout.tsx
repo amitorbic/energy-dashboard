@@ -5,7 +5,10 @@ import SectionNav, { SectionNavGroup } from "./SectionNav";
 const GROUPS: SectionNavGroup[] = [
   {
     heading: null,
-    links: [{ label: "Enrollment Home", href: "/enrollment-audit" }],
+    links: [
+      { label: "Enrollment Home", href: "/enrollment-audit" },
+      { label: "Mismatches", href: "/enrollment-audit/mismatches" },
+    ],
   },
   {
     heading: "Process",

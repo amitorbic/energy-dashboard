@@ -6,9 +6,13 @@ from typing import Optional
 from utils.database import get_db
 from middleware.auth import require_auth
 import controllers.enrollment as ctrl
+from controllers import enrollment_audit as audit
+from controllers.enrollment_core import EnrollmentError
 from schemas.enrollment import (
     ActionRequest,
     ApproveRequest,
+    AuditReviewRequest,
+    AuditUndoRequest,
     DownloadCompletedRequest,
     EditEnrollmentRequest,
     StatusCheckRequest,
@@ -232,7 +236,51 @@ async def dismiss_confirmation(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    return await ctrl.dismiss_confirmation(sid, db)
+    return await ctrl.dismiss_confirmation(sid, db, user["username"])
+
+
+# ── mismatches: confirmation, enrollment, ERCOT, contract, first bill ─────────
+
+
+@router.get("/audit/mismatches")
+async def get_mismatches(
+    check: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    reviewed: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await audit.mismatches(db, check, search, reviewed)
+
+
+@router.post("/audit/review")
+async def review_mismatch(
+    payload: AuditReviewRequest,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    try:
+        await audit.review(db, payload.ref, payload.fingerprint, payload.note, user)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except EnrollmentError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await db.commit()
+    return {"result": 1}
+
+
+@router.post("/audit/undo-review")
+async def undo_review(
+    payload: AuditUndoRequest,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    try:
+        await audit.undo_review(db, payload.ref)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    await db.commit()
+    return {"result": 1}
 
 
 # ── per-ESID actions (must be after all literal-segment routes) ───────────────
@@ -303,7 +351,7 @@ async def approve_enrollment(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    return await ctrl.approve_enrollment(esid, payload, db)
+    return await ctrl.approve_enrollment(esid, payload, db, user["username"])
 
 
 @router.patch("/{esid}/action")
