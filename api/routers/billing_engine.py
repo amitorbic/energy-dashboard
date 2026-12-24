@@ -758,3 +758,10 @@ async def upload_810(
     if result.get("status") == "duplicate":
         raise HTTPException(status_code=409, detail=result["message"])
     return result
+
+
+# ── The billing agent ─────────────────────────────────────────────────────────
+
+from routers import billing_agent as _agent  # noqa: E402  (it uses this file's review functions)
+
+router.include_router(_agent.router)

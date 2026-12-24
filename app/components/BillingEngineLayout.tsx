@@ -11,6 +11,7 @@ const LINKS = [
   { label: "Delivery",         href: "/billing/delivery" },
   { label: "Revert",           href: "/billing/revert" },
   { label: "Unpost",           href: "/billing/unpost" },
+  { label: "Agent",            href: "/billing/agent" },
 ];
 
 interface Props {
