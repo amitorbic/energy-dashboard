@@ -21,6 +21,7 @@ function EnrollmentNav() {
   const links = [
     { label: "Pending Enrollment", href: "/enrollment" },
     { label: "Batch History", href: "/enrollment/batches" },
+    { label: "Existing Customers", href: "/enrollment/existing" },
   ];
   return (
     <div className="flex gap-1 border-b mb-5" style={{ borderColor: "var(--ct-border-default)" }}>

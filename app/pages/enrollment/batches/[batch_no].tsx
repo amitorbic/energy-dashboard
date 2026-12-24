@@ -26,6 +26,8 @@ interface Customer {
   plan_group: string | null;
   meter_fee: number | null;
   enrollment_date: string | null;
+  bundled?: number | null;
+  is_home: number;
 }
 
 function EnrollmentNav() {
@@ -33,6 +35,7 @@ function EnrollmentNav() {
   const links = [
     { label: "Pending Enrollment", href: "/enrollment" },
     { label: "Batch History", href: "/enrollment/batches" },
+    { label: "Existing Customers", href: "/enrollment/existing" },
   ];
   return (
     <div className="flex gap-1 border-b mb-5" style={{ borderColor: "var(--ct-border-default)" }}>
@@ -61,6 +64,8 @@ function EnrollmentNav() {
 
 const STATUS_BADGE: Record<string, { background: string; color: string }> = {
   pending: { background: "var(--amber-light-tint)", color: "var(--amber-light)" },
+  submitted: { background: "var(--info-light-tint)", color: "var(--info-light)" },
+  going_final: { background: "var(--amber-light-tint)", color: "var(--amber-light)" },
   active: { background: "var(--success-light-tint)", color: "var(--success-light)" },
   cancelled: { background: "var(--danger-light-tint)", color: "var(--danger-light)" },
 };
@@ -95,7 +100,7 @@ export default function BatchDetailPage() {
     try {
       await api.post(`/enrollment-engine/activate/${customer_id}`);
       setCustomers((prev) =>
-        prev.map((c) => (c.customer_id === customer_id ? { ...c, status: "active" } : c))
+        prev.map((c) => (c.is_home && c.customer_id === customer_id ? { ...c, status: "active" } : c))
       );
     } catch (e: any) {
       setError(e?.response?.data?.detail || `Failed to activate ${customer_id}`);
@@ -110,7 +115,7 @@ export default function BatchDetailPage() {
     try {
       await api.post(`/enrollment-engine/cancel/${customer_id}`);
       setCustomers((prev) =>
-        prev.map((c) => (c.customer_id === customer_id ? { ...c, status: "cancelled" } : c))
+        prev.map((c) => (c.is_home && c.customer_id === customer_id ? { ...c, status: "cancelled" } : c))
       );
     } catch (e: any) {
       setError(e?.response?.data?.detail || `Failed to cancel ${customer_id}`);
@@ -189,10 +194,10 @@ export default function BatchDetailPage() {
                 </tr>
               </thead>
               <tbody className="divide-y" style={{ background: "var(--ct-surface)" }}>
-                {customers.map((c) => {
+                {customers.map((c, i) => {
                   const busy = actionState[c.customer_id];
                   return (
-                    <tr key={c.customer_id} className="border-b transition-colors hover:bg-[var(--ct-surface-hover)]" style={{ borderColor: "var(--ct-border-subtle)" }}>
+                    <tr key={i} className="border-b transition-colors hover:bg-[var(--ct-surface-hover)]" style={{ borderColor: "var(--ct-border-subtle)" }}>
                       <td className="px-4 py-2 font-mono font-semibold" style={{ color: "var(--ct-text-primary)" }}>{c.customer_id}</td>
                       <td className="px-4 py-2 font-mono whitespace-nowrap">{c.esi_id}</td>
                       <td className="px-4 py-2 max-w-[200px] truncate" title={c.company_name ?? ""}>
@@ -204,7 +209,7 @@ export default function BatchDetailPage() {
                           : "—"}
                       </td>
                       <td className="px-4 py-2 whitespace-nowrap font-mono">{c.enrollment_date || "—"}</td>
-                      <td className="px-4 py-2">{c.plan_group || "—"}</td>
+                      <td className="px-4 py-2">{c.plan_group || "—"}{c.bundled ? " · Bundled" : ""}</td>
                       <td className="px-4 py-2">
                         <span
                           className="inline-block px-2 py-0.5 rounded-[var(--r-sm)] text-xs font-semibold"
@@ -215,7 +220,7 @@ export default function BatchDetailPage() {
                       </td>
                       <td className="px-4 py-2">
                         <div className="flex items-center gap-2">
-                          {c.status === "pending" && (
+                          {!!c.is_home && (c.status === "pending" || c.status === "submitted") && (
                             <>
                               <button
                                 onClick={() => activate(c.customer_id)}

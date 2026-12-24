@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import ContractLayout from "../../components/ContractLayout";
 import api from "../../utils/api";
 import { useRouter } from "next/router";
@@ -110,6 +110,9 @@ export default function SendConfirmationPage() {
     tax_exempt: "none",
     meter_fees: "",
     lmp: false,
+    bundled: false,
+    due_days: "",
+    late_fee_pct: "",
     ap_quote: "",
     sent_by: "",
     send_to_email: "",
@@ -206,6 +209,9 @@ export default function SendConfirmationPage() {
         pmvi: !!d.pmvi,
         mvi: !!d.mvi,
         lmp: !!d.lmp,
+        bundled: !!d.bundled,
+        due_days: d.due_days ?? "",
+        late_fee_pct: d.late_fee_pct ?? "",
         paper_bill: !!d.paper_bill,
       }));
       // Re-derive send_to_email and broker_split from broker_new.
@@ -861,6 +867,7 @@ export default function SendConfirmationPage() {
                   ["executed", "Executed"],
                   ["forwarded", "Forwarded for enrollment"],
                   ["lmp", "LMP"],
+                  ["bundled", "Bundled (rate includes TDSP charges)"],
                 ] as [string, string][]
               ).map(([key, label]) => (
                 <label
@@ -987,6 +994,29 @@ export default function SendConfirmationPage() {
               />,
               "meter_fees",
             )}
+
+            {(
+              [
+                ["due_days", "Due days", "1"],
+                ["late_fee_pct", "Late fee %", "0.01"],
+              ] as [string, string, string][]
+            ).map(([key, label, step]) => (
+              <Fragment key={key}>
+                {row(
+                  label,
+                  <input
+                    className={`${inputCls} w-40`}
+                    style={inputStyle}
+                    type="number"
+                    min="0"
+                    step={step}
+                    placeholder="Company default"
+                    value={form[key] ?? ""}
+                    onChange={(e) => set(key, e.target.value)}
+                  />,
+                )}
+              </Fragment>
+            ))}
 
             {row(
               "Comments / Notes",

@@ -294,7 +294,13 @@ async def _insert_bpc(
     li: dict,
     line_item_id: int,
 ):
-    """Insert one billing_period_charges row from a mapped 810 line item."""
+    """Insert one billing_period_charges row from a mapped 810 line item.
+    On a bundled period the customer is not charged for it (the line stays
+    linked to the period, so the TDSP cost can still be seen)."""
+    r = await db.execute(text("SELECT flags FROM billing_periods WHERE id = :id"), {'id': bp_id})
+    flags = r.scalar()
+    if flags and bill_exceptions.BUNDLED in json.loads(flags):
+        return
     await db.execute(text("""
         INSERT INTO billing_period_charges
           (billing_period_id, charge_source, charge_category,
@@ -384,13 +390,13 @@ async def _fetch_contract_segments(
     """
     all_cr = await db.execute(text("""
         SELECT contract_rate, other_charge,
-               contract_start_date, contract_end_date, serial, account_type
+               contract_start_date, contract_end_date, serial, account_type, bundled
         FROM contract_renewal
         WHERE premise_id = :esi_id AND status = 'active'
         ORDER BY contract_start_date
     """), {'esi_id': esi_id})
 
-    def _seg(c_rate_str, c_other, c_start, c_serial, ov_start, ov_end):
+    def _seg(c_rate_str, c_other, c_start, c_serial, c_bundled, ov_start, ov_end):
         return {
             'rate_str': c_rate_str,
             'other':    c_other,
@@ -399,11 +405,12 @@ async def _fetch_contract_segments(
             'ov_end':   ov_end,
             'seg_days': (ov_end - ov_start).days,
             'serial':   c_serial,
+            'bundled':  bool(c_bundled),
         }
 
     segments, defaults = [], []
     for cr_row in all_cr.fetchall():
-        c_rate_str, c_other, c_start, c_end_str, c_serial, c_type = cr_row
+        c_rate_str, c_other, c_start, c_end_str, c_serial, c_type, c_bundled = cr_row
         if c_start is None:
             continue
         c_end    = _parse_date(str(c_end_str) if c_end_str else '')
@@ -411,7 +418,7 @@ async def _fetch_contract_segments(
         ov_end   = min(c_end if c_end else svc_end, svc_end)
         if (ov_end - ov_start).days <= 0:
             continue
-        seg = _seg(c_rate_str, c_other, c_start, c_serial, ov_start, ov_end)
+        seg = _seg(c_rate_str, c_other, c_start, c_serial, c_bundled, ov_start, ov_end)
         (defaults if (c_type or '').lower() == 'default' else segments).append(seg)
 
     # The default contract (account_type='default') is the fallback (user,
@@ -429,7 +436,7 @@ async def _fetch_contract_segments(
             for d in defaults:
                 a, b = max(h_start, d['ov_start']), min(h_end, d['ov_end'])
                 if (b - a).days > 0:
-                    segments.append(_seg(d['rate_str'], d['other'], d['c_start'], d['serial'], a, b))
+                    segments.append(_seg(d['rate_str'], d['other'], d['c_start'], d['serial'], d['bundled'], a, b))
                     break
     segments.sort(key=lambda s: s['ov_start'])
     return segments
@@ -467,6 +474,10 @@ def _compute_energy_from_segments(
             'flags': ['contract_coverage_gap'], 'energy_rows': [],
         }
 
+    kinds = {bool(s.get('bundled')) for s in segments}
+    bundled_flags = ([] if kinds == {False} else
+                     [bill_exceptions.BUNDLED if kinds == {True} else bill_exceptions.BUNDLED_MIXED])
+
     if not multi:
         seg           = segments[0]
         contract_rate = _parse_decimal(str(seg['rate_str'])) if seg['rate_str'] else None
@@ -478,7 +489,7 @@ def _compute_energy_from_segments(
         )
         return {
             'contract_rate': contract_rate, 'meter_fee': meter_fee,
-            'energy_charge': energy_charge, 'flags': [], 'energy_rows': [],
+            'energy_charge': energy_charge, 'flags': bundled_flags, 'energy_rows': [],
         }
 
     # Multiple contracts overlap the period -- prorate energy by days.
@@ -513,7 +524,7 @@ def _compute_energy_from_segments(
     return {
         'contract_rate': None, 'meter_fee': meter_fee,
         'energy_charge': energy_charge,
-        'flags': ['multi_contract_period'] + ([bill_exceptions.CONTRACT_OVERLAP] if overlap else []),
+        'flags': ['multi_contract_period'] + ([bill_exceptions.CONTRACT_OVERLAP] if overlap else []) + bundled_flags,
         'energy_rows': energy_rows,
     }
 
@@ -629,6 +640,9 @@ async def recompute_billing_period(db: AsyncSession, bp_id: int) -> dict:
                        1, 99)
                 """), {'bp_id': bp_id, 'amount': match['meter_fee'], 'rate': match['meter_fee']})
 
+    # Saved first: _insert_bpc reads whether the period is bundled.
+    await db.execute(text("UPDATE billing_periods SET flags = :f WHERE id = :id"),
+                     {'f': json.dumps(flags) if flags else None, 'id': bp_id})
     tdsp_count = await _replay_810_charges(db, bp_id)
 
     await db.execute(text("""

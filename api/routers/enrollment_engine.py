@@ -1,15 +1,18 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from utils.database import get_db
-from utils.renewal_rules import resolve_renewal_start_date, resolve_be_start_date, fetch_active_contract
+from controllers import enrollment_core as core
+from controllers import enrollment_load
+from controllers.enrollment_core import EnrollmentError
 from middleware.auth import require_auth
 from pydantic import BaseModel
 from typing import Optional
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, date, timedelta
+import base64
 import io
+import re
 import openpyxl
 
 router = APIRouter(prefix="/enrollment-engine", tags=["enrollment-engine"])
@@ -333,20 +336,16 @@ def _load_plan_group_map_query() -> str:
 
 
 def _expand_esiids(rows: list, plan_group_map: dict) -> list:
-    """Expand comma-separated esiid strings into one record per ESIID."""
+    """One record per ESI ID (the form allows commas or one per line). The
+    plan group on record for the meter wins; otherwise the confirmation's own."""
     expanded: list = []
     for row in rows:
-        esiid_raw = (row.get("esiid") or "").strip()
-        if "," in esiid_raw:
-            parts = [e.strip() for e in esiid_raw.split(",") if e.strip()]
-            for esid in parts:
-                nr = dict(row)
-                nr["esiid"] = esid
-                nr["plan_group"] = plan_group_map.get(esid)
-                expanded.append(nr)
-        else:
-            row["plan_group"] = plan_group_map.get(esiid_raw) if esiid_raw else None
-            expanded.append(row)
+        ids = [e for e in re.split(r"[\s,;]+", row.get("esiid") or "") if e]
+        for esid in list(dict.fromkeys(ids)) or [""]:
+            nr = dict(row)
+            nr["esiid"] = esid
+            nr["plan_group"] = plan_group_map.get(esid) or row.get("plan_group")
+            expanded.append(nr)
     return expanded
 
 
@@ -389,7 +388,7 @@ async def get_pending(
                 cl.sid, cl.esiid, cl.customer_name, cl.broker_code, cl.broker_name,
                 cl.start_date, cl.term, cl.contract_rate, cl.meter_fees, cl.lmp,
                 cl.tax_exempt, cl.customer_email, cl.contract_no, cl.date_modified,
-                cl.commission, cl.type_of_contract,
+                cl.commission, cl.type_of_contract, cl.bundled, cl.plan_group,
                 cl.asap, cl.meter_read, cl.pmvi, cl.mvi, cl.switch_flag
             FROM confirmation_log cl
             WHERE {where}
@@ -489,311 +488,157 @@ async def get_plan_codes(
     return grouped
 
 
+async def _load_confirmations(db: AsyncSession, sids: list[int]) -> list:
+    """The selected confirmations, one record per ESI ID. The rows stay locked
+    until commit so two people cannot enroll the same confirmation at once."""
+    if not sids:
+        raise HTTPException(status_code=400, detail="No record sids provided")
+    result = await db.execute(
+        text("""
+            SELECT
+                cl.sid, cl.esiid, cl.customer_name, cl.broker_code, cl.broker_name,
+                cl.start_date, cl.term, cl.contract_rate, cl.meter_fees, cl.lmp,
+                cl.customer_email, cl.contract_no, cl.commission, cl.mill, cl.tax_exempt,
+                cl.type_of_contract, cl.linked_cust_id, cl.billing_choice,
+                cl.billing_address, cl.billing_city, cl.billing_state, cl.billing_zip,
+                cl.plan_group, cl.plan_id, cl.cust_first_name, cl.cust_last_name,
+                cl.asap, cl.meter_read, cl.pmvi, cl.mvi, cl.switch_flag,
+                cl.bundled, cl.due_days, cl.late_fee_pct
+            FROM confirmation_log cl
+            WHERE cl.sid IN :sids
+            ORDER BY cl.customer_name
+            FOR UPDATE
+        """).bindparams(bindparam("sids", expanding=True)),
+        {"sids": sids},
+    )
+    records = [dict(r) for r in result.mappings().all()]
+    if not records:
+        raise HTTPException(status_code=404, detail="No matching records found")
+    pg_result = await db.execute(text(_load_plan_group_map_query()))
+    return _expand_esiids(records, {r[0]: r[1] for r in pg_result.fetchall()})
+
+
+async def _new_batch(db: AsyncSession, payload: dict, status: str = "generated",
+                     date_from=None, date_to=None) -> str:
+    """The batch number is the batch's own row id, so it is never given twice."""
+    r = await db.execute(
+        text("""
+            INSERT INTO enrollment_batches (batch_no, generated_by, record_count, date_from, date_to, status)
+            VALUES ('', :by, 0, :date_from, :date_to, :status)
+        """),
+        {"by": core.actor(payload)[1], "date_from": date_from or None,
+         "date_to": date_to or None, "status": status},
+    )
+    batch_no = str(r.lastrowid)
+    await db.execute(text("UPDATE enrollment_batches SET batch_no = :b WHERE id = :b"), {"b": batch_no})
+    return batch_no
+
+
+def _outcome(rec: dict, reason: str) -> dict:
+    return {"sid": rec.get("sid"), "esi_id": rec.get("esiid") or "",
+            "customer_name": rec.get("customer_name", ""), "reason": reason}
+
+
+async def _enroll_all(db: AsyncSession, expanded: list, enroll_one) -> dict:
+    """Enroll every record; one that cannot be enrolled is skipped with its
+    reason. A confirmation leaves the pending list only when every one of its
+    ESI IDs is enrolled."""
+    done, skipped, notes, unfinished = [], [], [], set()
+    before = {sid: await core.already_enrolled(db, sid) for sid in {r["sid"] for r in expanded}}
+    for rec in expanded:
+        if not rec["esiid"]:
+            skipped.append(_outcome(rec, "No ESI ID on the confirmation"))
+            unfinished.add(rec["sid"])
+            continue
+        if rec["esiid"] in before[rec["sid"]]:
+            skipped.append(_outcome(rec, "Already enrolled from this confirmation. Later edits to it "
+                                         "were not applied to the contract"))
+            continue
+        try:
+            res = await enroll_one(rec, core.contract_kind(rec.get("type_of_contract")))
+        except EnrollmentError as e:
+            skipped.append(_outcome(rec, str(e)))
+            unfinished.add(rec["sid"])
+            continue
+        done.append((rec, res))
+        notes += [_outcome(rec, n) for n in res["notes"]]
+    finished = sorted({r["sid"] for r in expanded} - unfinished)
+    if finished:
+        await db.execute(
+            text("UPDATE confirmation_log SET enroll_check = 1 WHERE sid IN :sids")
+            .bindparams(bindparam("sids", expanding=True)), {"sids": finished})
+    return {"done": done, "skipped": skipped, "notes": notes, "finished_sids": finished}
+
+
+async def _close_batch(db: AsyncSession, batch_no: str, count: int) -> None:
+    """Save the batch, or remove its empty row when nothing was enrolled."""
+    if count:
+        await db.execute(text("UPDATE enrollment_batches SET record_count = :n WHERE batch_no = :b"),
+                         {"n": count, "b": batch_no})
+    else:
+        await db.execute(text("DELETE FROM enrollment_batches WHERE batch_no = :b"), {"b": batch_no})
+    await db.commit()
+
+
 @router.post("/generate-masterroll")
 async def generate_masterroll(
     body: GenerateRequest,
     db: AsyncSession = Depends(get_db),
     payload: dict = Depends(require_auth),
 ):
-    if not body.record_sids:
-        raise HTTPException(status_code=400, detail="No record sids provided")
+    """Enroll the selected confirmations that go to ERCOT and return the
+    MassRoll sheet. Each one gets its home, customer ID, default contract and
+    contract here, 'pending' until Mark Active."""
+    try:
+        expanded = await _load_confirmations(db, body.record_sids)
+        await _resolve_effective_dates(db, expanded)
+        batch_no = await _new_batch(db, payload, "generated", body.date_from, body.date_to)
 
-    sid_list = ",".join(str(s) for s in body.record_sids)
+        async def enroll_one(rec: dict, kind: str) -> dict:
+            if kind in ("Renewal", "B&E"):
+                raise EnrollmentError(f"A {kind} does not go to ERCOT: use Create Internal Batch")
+            if rec.get("_date_error"):
+                raise EnrollmentError(rec["_date_error"])
+            res = await core.enroll_new(
+                db, rec, kind, rec.get("_effective_date"), batch_no, payload,
+                {"enrol_type": _resolve_enrol_type(rec), "priority_code": rec.get("_priority_code"),
+                 "tdsp_duns": rec.get("_duns"),
+                 "tdsp_name": _TDSP_BY_DUNS.get(rec.get("_duns"), (None, None))[0]})
+            if rec.get("_date_note"):
+                res["notes"].append(rec["_date_note"])
+            return res
 
-    result = await db.execute(
-        text(f"""
-            SELECT
-                cl.sid, cl.esiid, cl.customer_name, cl.broker_code, cl.broker_name,
-                cl.start_date, cl.term, cl.contract_rate, cl.meter_fees, cl.lmp,
-                cl.customer_email, cl.contract_no, cl.commission, cl.mill,
-                cl.type_of_contract, cl.linked_cust_id, cl.billing_choice,
-                cl.billing_address, cl.billing_city, cl.billing_state, cl.billing_zip,
-                cl.plan_group, cl.plan_id, cl.cust_first_name, cl.cust_last_name,
-                cl.asap, cl.meter_read, cl.pmvi, cl.mvi, cl.switch_flag
-            FROM confirmation_log cl
-            WHERE cl.sid IN ({sid_list})
-            ORDER BY cl.customer_name
-        """)
-    )
-    records = [dict(r) for r in result.mappings().all()]
-    if not records:
-        raise HTTPException(status_code=404, detail="No matching records found")
+        out = await _enroll_all(db, expanded, enroll_one)
+        await _close_batch(db, batch_no, len(out["done"]))
+    except BaseException:
+        await db.rollback()
+        raise
+    if not out["done"]:
+        raise HTTPException(status_code=409, detail={
+            "message": "Nothing was enrolled", "skipped": out["skipped"],
+            "finished_sids": out["finished_sids"]})
 
-    pg_result = await db.execute(text(_load_plan_group_map_query()))
-    plan_group_map = {r[0]: r[1] for r in pg_result.fetchall()}
-
-    expanded = _expand_esiids(records, plan_group_map)
-    await _resolve_effective_dates(db, expanded)
-
-    batch_r = await db.execute(text("SELECT COALESCE(MAX(id), 0) + 1 FROM enrollment_batches"))
-    batch_no = batch_r.scalar()
-
-    # Build XLSX (headers only for now -- rows are written below, in the same
-    # pass as the skip guards, so a skipped record never ends up in the file
-    # even though it was never inserted into enrollment_masterroll).
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "MasterRoll"
     ws.cell(row=1, column=1, value="enrolment_queue")
     for col_idx, header in enumerate(_HEADERS, start=1):
         ws.cell(row=2, column=col_idx, value=header)
-
-    # Generate customer_ids and insert into enrollment_masterroll (staging —
-    # contract_renewal is only written on Mark Active).
-    # Counter spans both contract_renewal and enrollment_masterroll so this
-    # flow and create-internal-batch (which still assigns cust_id from
-    # contract_renewal alone) never hand out the same id on the same day.
-    date_prefix = datetime.now().strftime("%y%m%d")
-    seq_r = await db.execute(
-        text("""
-            SELECT
-                (SELECT COUNT(*) FROM contract_renewal WHERE cust_id LIKE :prefix) +
-                (SELECT COUNT(*) FROM enrollment_masterroll WHERE customer_id LIKE :prefix)
-        """),
-        {"prefix": f"{date_prefix}%"},
-    )
-    base_seq = seq_r.scalar() or 0
-
-    skipped = []
-    inserted_count = 0
-    inserted_sids = set()
-    serial = 0
-    for rec in expanded:
-        esi_id = rec.get("esiid") or ""
-        # .title() normalizes casing (send.tsx historically submitted
-        # lowercase "renewal"/"new" while everything downstream compares
-        # against "Renewal"/"New") -- see docs/ENROLLMENT_RULES.md,
-        # "type_of_contract casing" note, 2026-09-22.
-        contract_type = str(rec.get("type_of_contract") or "New").strip().title()
-
-        # Self Selected Switch date guard -- business day + 3-business-day
-        # minimum lead time, per the reference workbook's "Enrollments
-        # Guide" tab and docs/ENROLLMENT_RULES.md. Checked first since a
-        # bad date makes the other guards moot.
-        date_error = rec.get("_date_error")
-        if date_error:
-            skipped.append({
-                "sid": rec.get("sid"),
-                "esi_id": esi_id,
-                "customer_name": rec.get("customer_name", ""),
-                "reason": date_error,
-            })
-            continue
-
-        # Active-contract guard, branched by contract type per
-        # docs/ENROLLMENT_RULES.md "Active Contract Guard Rules" -- mirrors
-        # the guard in routers/contracts_confirm.py's /send-email endpoint:
-        #   New / Addition   -> hard block if ESI active/pending/going_final
-        #   Renewal / B&E    -> no block on active status; validate start_date
-        #                       aligns with the current active contract's end date
-        #   Assignment       -> allowed unconditionally (ESI expected active)
-        if esi_id and contract_type in ("New", "Addition"):
-            dup_r = await db.execute(
-                text(
-                    "SELECT cust_id, broker_code FROM contract_renewal"
-                    " WHERE premise_id = :esi AND status IN ('active', 'pending', 'going_final')"
-                    " LIMIT 1"
-                ),
-                {"esi": esi_id},
-            )
-            dup_row = dup_r.fetchone()
-            if not dup_row:
-                mr_dup_r = await db.execute(
-                    text(
-                        "SELECT customer_id FROM enrollment_masterroll"
-                        " WHERE esi_id = :esi AND status IN ('pending', 'submitted') LIMIT 1"
-                    ),
-                    {"esi": esi_id},
-                )
-                if mr_dup_r.fetchone():
-                    skipped.append({
-                        "sid": rec.get("sid"),
-                        "esi_id": esi_id,
-                        "customer_name": rec.get("customer_name", ""),
-                        "reason": "Duplicate submission already pending in enrollment_masterroll",
-                    })
-                    continue
-            elif dup_row:
-                existing_broker = dup_row[1] or "unknown"
-                incoming_broker = rec.get("broker_code") or "unknown"
-                if existing_broker == incoming_broker:
-                    reason = "Active contract exists (same broker on record)"
-                else:
-                    reason = (
-                        f"Active contract exists under a different broker"
-                        f" (on record: {existing_broker}, submitted: {incoming_broker})"
-                        " -- possible broker conflict, escalate before proceeding"
-                    )
-                skipped.append({
-                    "sid": rec.get("sid"),
-                    "esi_id": esi_id,
-                    "customer_name": rec.get("customer_name", ""),
-                    "reason": reason,
-                })
-                continue
-
-        elif esi_id and contract_type == "Renewal":
-            # Renewal-only 3-case start-date rule -- docs/ENROLLMENT_RULES.md
-            # Build Plan #6 (decided 2026-09-21). See utils/renewal_rules.py.
-            # Auto-corrects rec["start_date"] (cases 1/2, so _build_row below
-            # picks up the resolved date) or skips the record (case 3).
-            new_start = _parse_enrollment_date(rec.get("start_date"))
-            new_start_d = datetime.strptime(new_start, "%Y-%m-%d").date() if new_start else None
-            raw_end_d, acct_type = await fetch_active_contract(db, esi_id)
-            # Ignore the account_type='default' fallback contract's
-            # artificial ~30-years-out end date -- treat it the same as
-            # "no active contract" so it can't force a bogus start date.
-            end_d = raw_end_d if acct_type != "default" else None
-            resolved_d, block_reason = resolve_renewal_start_date(date.today(), end_d, new_start_d)
-            if block_reason:
-                skipped.append({
-                    "sid": rec.get("sid"),
-                    "esi_id": esi_id,
-                    "customer_name": rec.get("customer_name", ""),
-                    "reason": f"Start date: {block_reason}",
-                })
-                continue
-            if resolved_d:
-                rec["start_date"] = resolved_d.strftime("%Y-%m-%d")
-
-        elif esi_id and contract_type == "B&E":
-            # B&E-only start-date rule -- docs/ENROLLMENT_RULES.md Build Plan
-            # #7 (decided 2026-09-21). See utils/renewal_rules.py. Unlike
-            # Renewal, the submitted start date passes through unchanged --
-            # the only guard is that a real, non-default active contract
-            # must exist to blend against.
-            new_start = _parse_enrollment_date(rec.get("start_date"))
-            new_start_d = datetime.strptime(new_start, "%Y-%m-%d").date() if new_start else None
-            end_d, acct_type = await fetch_active_contract(db, esi_id)
-            resolved_d, block_reason = resolve_be_start_date(new_start_d, end_d, acct_type)
-            if block_reason:
-                skipped.append({
-                    "sid": rec.get("sid"),
-                    "esi_id": esi_id,
-                    "customer_name": rec.get("customer_name", ""),
-                    "reason": f"Start date: {block_reason}",
-                })
-                continue
-            if resolved_d:
-                rec["start_date"] = resolved_d.strftime("%Y-%m-%d")
-
-        # Assignment (and any other type): no guard here.
-
-        serial += 1
-        row_data = _build_row(rec, batch_no, serial)
-        for col_idx, value in enumerate(row_data, start=1):
+    for serial, (rec, _res) in enumerate(out["done"], start=1):
+        for col_idx, value in enumerate(_build_row(rec, batch_no, serial), start=1):
             if value != "":
                 ws.cell(row=serial + 2, column=col_idx, value=value)
-
-        cust_id = f"{date_prefix}{base_seq + inserted_count + 1:04d}"
-        inserted_count += 1
-        raw_rate = rec.get("contract_rate")
-        contract_rate = None
-        if raw_rate:
-            try:
-                contract_rate = round(float(str(raw_rate)) / 100, 6)
-            except (ValueError, TypeError):
-                contract_rate = None
-        await db.execute(
-            text("""
-                INSERT INTO enrollment_masterroll (
-                    batch_no, esi_id, customer_id, status,
-                    enrol_type, priority_code, tdsp_duns, tdsp_name,
-                    contract_type, contract_rate, contract_term,
-                    contract_start_date, plan_id1, plan_group,
-                    company_name, cust_first_name, cust_last_name, customer_email,
-                    billing_address, billing_city, billing_state, billing_zip,
-                    broker_code, broker_name, agent_commission_rate, mills,
-                    meter_fee, lmp, confirmation_sid, bill_to_id
-                ) VALUES (
-                    :batch_no, :esi_id, :customer_id, 'pending',
-                    :enrol_type, :priority_code, :tdsp_duns, :tdsp_name,
-                    :contract_type, :contract_rate, :contract_term,
-                    :contract_start_date, :plan_id1, :plan_group,
-                    :company_name, :cust_first_name, :cust_last_name, :customer_email,
-                    :billing_address, :billing_city, :billing_state, :billing_zip,
-                    :broker_code, :broker_name, :agent_commission_rate, :mills,
-                    :meter_fee, :lmp, :confirmation_sid, :bill_to_id
-                )
-            """),
-            {
-                "batch_no":              str(batch_no),
-                "esi_id":                esi_id,
-                "customer_id":           cust_id,
-                "enrol_type":            _resolve_enrol_type(rec),
-                "priority_code":         rec.get("_priority_code"),
-                "tdsp_duns":             rec.get("_duns"),
-                "tdsp_name":             _TDSP_BY_DUNS.get(rec.get("_duns"), (None, None))[0],
-                "contract_type":         rec.get("type_of_contract") or None,
-                "contract_rate":         contract_rate,
-                "contract_term":         rec.get("term") or None,
-                "contract_start_date":   (
-                    rec["_effective_date"].isoformat() if rec.get("_effective_date")
-                    else _parse_enrollment_date(rec.get("start_date"))
-                ),
-                "plan_id1":              rec.get("plan_id") or None,
-                "plan_group":            rec.get("plan_group") or "C1",
-                "company_name":          rec.get("customer_name") or "",
-                "cust_first_name":       rec.get("cust_first_name") or None,
-                "cust_last_name":        rec.get("cust_last_name") or None,
-                "customer_email":        rec.get("customer_email") or None,
-                "billing_address":       rec.get("billing_address") or None,
-                "billing_city":          rec.get("billing_city") or None,
-                "billing_state":         rec.get("billing_state") or None,
-                "billing_zip":           rec.get("billing_zip") or None,
-                "broker_code":           rec.get("broker_code") or None,
-                "broker_name":           rec.get("broker_name") or None,
-                "agent_commission_rate": rec.get("commission") or None,
-                "mills":                 rec.get("mill") or None,
-                "meter_fee":             _clean_fee(rec.get("meter_fees")),
-                "lmp":                   int(rec.get("lmp") or 0),
-                "confirmation_sid":      rec.get("sid"),
-                "bill_to_id": (
-                    rec.get("linked_cust_id")
-                    if rec.get("billing_choice") == "consolidated" and rec.get("linked_cust_id")
-                    else None
-                ),
-            },
-        )
-        inserted_sids.add(rec.get("sid"))
-
-    # Mark enrolled only the records that actually made it into this batch --
-    # a skipped record (bad date, duplicate, misaligned renewal) must stay in
-    # the pending queue, not silently vanish as "enrolled".
-    if inserted_sids:
-        inserted_sid_list = ",".join(str(s) for s in inserted_sids)
-        await db.execute(
-            text(f"UPDATE confirmation_log SET enroll_check = 1 WHERE sid IN ({inserted_sid_list})")
-        )
-    await db.execute(
-        text("""
-            INSERT INTO enrollment_batches (batch_no, generated_by, record_count, date_from, date_to)
-            VALUES (:batch_no, :generated_by, :record_count, :date_from, :date_to)
-        """),
-        {
-            "batch_no":      str(batch_no),
-            "generated_by":  payload.get("username") or payload.get("email") or "unknown",
-            "record_count":  inserted_count,
-            "date_from":     body.date_from or None,
-            "date_to":       body.date_to or None,
-        },
-    )
-    await db.commit()
-
     buffer = io.BytesIO()
     wb.save(buffer)
-    buffer.seek(0)
 
-    import json as _json
-    filename = f"MasterRoll {datetime.now().strftime('%Y-%m-%d')}.xlsx"
-    return StreamingResponse(
-        buffer,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "X-Enrollment-Skipped": _json.dumps(skipped),
-        },
-    )
+    # JSON, not a file response: the skipped list can be long, and response
+    # headers have a size limit.
+    return {
+        "filename": f"MasterRoll {datetime.now().strftime('%Y-%m-%d')}.xlsx",
+        "file": base64.b64encode(buffer.getvalue()).decode(),
+        "batch_no": batch_no, "inserted": len(out["done"]),
+        "skipped": out["skipped"], "notes": out["notes"], "finished_sids": out["finished_sids"],
+    }
 
 
 # ── Step 3: Batch management ──────────────────────────────────────────────────
@@ -844,8 +689,9 @@ async def submit_batch(
         """),
         {"batch_no": batch_no},
     )
+    submitted = await core.submit_batch(db, batch_no, payload)
     await db.commit()
-    return {"ok": True, "batch_no": batch_no, "status": "submitted"}
+    return {"ok": True, "batch_no": batch_no, "status": "submitted", "submitted": submitted}
 
 
 # ── Step 4: Per-batch customer view ──────────────────────────────────────────
@@ -886,7 +732,8 @@ async def get_batch_customers(
                    agent_commission_rate, mills, lmp, load_profile,
                    city_tax_exempt, county_tax_exempt, state_tax_exempt, mta_cda_tax_exempt,
                    spdt_tax_exempt, spdt2_tax_exempt, grt_tax_exempt, puc_tax_exempt,
-                   tdsp_duns, tdsp_name, utility_account_number, confirmation_sid
+                   tdsp_duns, tdsp_name, utility_account_number, confirmation_sid,
+                   bundled, due_days, late_fee_pct, 1 AS is_home
             FROM enrollment_masterroll
             WHERE batch_no = :batch_no
             ORDER BY customer_id
@@ -894,6 +741,26 @@ async def get_batch_customers(
         {"batch_no": batch_no},
     )
     customers = [dict(r) for r in cust_r.mappings().all()]
+    # Renewals and B&E add a contract to a customer who is already enrolled,
+    # so they have no home in this batch. Batches from before migration 085
+    # have contracts without a history line; those show as they are.
+    ren_r = await db.execute(
+        text("""
+            SELECT c.cust_id AS customer_id, c.premise_id AS esi_id, c.company_name, c.status,
+                   c.broker_code AS broker_id, c.broker_name, c.plan_group,
+                   c.other_charge AS meter_fee, c.contract_start_date AS enrollment_date,
+                   c.contract_end_date, c.contract_rate, c.bundled, c.due_days, c.late_fee_pct,
+                   0 AS is_home
+            FROM contract_renewal c
+            LEFT JOIN enrollment_masterroll m
+                   ON m.esi_id = c.premise_id AND m.batch_no = c.batch_no
+            WHERE c.batch_no = :batch_no AND m.id IS NULL
+              AND COALESCE(c.account_type, '') <> 'default'
+            ORDER BY c.serial
+        """),
+        {"batch_no": batch_no},
+    )
+    customers += [dict(r) for r in ren_r.mappings().all()]
     for c in customers:
         if c.get("enrollment_date") and not isinstance(c["enrollment_date"], str):
             c["enrollment_date"] = str(c["enrollment_date"])
@@ -905,159 +772,30 @@ async def get_batch_customers(
 
 # ── Step 5: Activate / cancel customer ───────────────────────────────────────
 
+async def _change(db: AsyncSession, action) -> dict:
+    """Run one home change as a whole: saved completely or not at all."""
+    try:
+        res = await action
+        await db.commit()
+    except LookupError as e:
+        await db.rollback()
+        raise HTTPException(status_code=404, detail=str(e))
+    except EnrollmentError as e:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=str(e))
+    except BaseException:
+        await db.rollback()
+        raise
+    return {"ok": True, **res}
+
+
 @router.post("/activate/{customer_id}")
 async def activate_customer(
     customer_id: str,
     db: AsyncSession = Depends(get_db),
     payload: dict = Depends(require_auth),
 ):
-    mr_r = await db.execute(
-        text("SELECT * FROM enrollment_masterroll WHERE customer_id = :cid"),
-        {"cid": customer_id},
-    )
-    mr_row = mr_r.mappings().fetchone()
-    if not mr_row:
-        raise HTTPException(status_code=404, detail="Customer not found")
-    mr = dict(mr_row)
-
-    if mr.get("status") not in ("pending", "submitted"):
-        raise HTTPException(
-            status_code=409,
-            detail=f"Customer is already {mr.get('status')}, cannot activate again",
-        )
-
-    esi_id = mr["esi_id"]
-
-    # Full record insert — activation is the only point contract_renewal gets
-    # a row for this customer under Option A. Rate comes straight from
-    # enrollment_masterroll.contract_rate, not looked up again from confirmation_log.
-    await db.execute(
-        text("""
-            INSERT INTO contract_renewal (
-                premise_id, cust_id, status, batch_no, account_type,
-                contract_type, contract_rate, contract_start_date, contract_end_date,
-                plan_id, plan_group,
-                company_name, cust_first_name, cust_last_name, cust_email, cust_phone1,
-                billing_address, billing_city, billing_state, billing_zip,
-                broker_code, broker_name, comm_rate, other_charge, load_profile,
-                city_tax_exempt, county_tax_exempt, state_tax_exempt, mtacda_tax_exempt,
-                spdt_tax_exempt, spdt2_tax_exempt, grt_tax_exempt, puc_tax_exempt,
-                bill_to_id
-            ) VALUES (
-                :premise_id, :cust_id, 'active', :batch_no, 'standalone',
-                :contract_type, :contract_rate, :contract_start_date, :contract_end_date,
-                :plan_id, :plan_group,
-                :company_name, :cust_first_name, :cust_last_name, :cust_email, :cust_phone1,
-                :billing_address, :billing_city, :billing_state, :billing_zip,
-                :broker_code, :broker_name, :comm_rate, :other_charge, :load_profile,
-                :city_tax_exempt, :county_tax_exempt, :state_tax_exempt, :mtacda_tax_exempt,
-                :spdt_tax_exempt, :spdt2_tax_exempt, :grt_tax_exempt, :puc_tax_exempt,
-                :bill_to_id
-            )
-        """),
-        {
-            "premise_id":          esi_id,
-            "cust_id":             customer_id,
-            "batch_no":            mr.get("batch_no"),
-            "contract_type":       mr.get("contract_type"),
-            "contract_rate":       mr.get("contract_rate"),
-            "contract_start_date": mr.get("contract_start_date"),
-            "contract_end_date":   mr.get("contract_end_date"),
-            "plan_id":             mr.get("plan_id1"),
-            "plan_group":          mr.get("plan_group"),
-            "company_name":        mr.get("company_name"),
-            "cust_first_name":     mr.get("cust_first_name"),
-            "cust_last_name":      mr.get("cust_last_name"),
-            "cust_email":          mr.get("customer_email"),
-            "cust_phone1":         mr.get("customer_phone"),
-            "billing_address":     mr.get("billing_address"),
-            "billing_city":        mr.get("billing_city"),
-            "billing_state":       mr.get("billing_state"),
-            "billing_zip":         mr.get("billing_zip"),
-            "broker_code":         mr.get("broker_code"),
-            "broker_name":         mr.get("broker_name"),
-            "comm_rate":           mr.get("agent_commission_rate"),
-            "other_charge":        mr.get("meter_fee"),
-            "load_profile":        mr.get("load_profile"),
-            "city_tax_exempt":     mr.get("city_tax_exempt"),
-            "county_tax_exempt":   mr.get("county_tax_exempt"),
-            "state_tax_exempt":    mr.get("state_tax_exempt"),
-            "mtacda_tax_exempt":   mr.get("mta_cda_tax_exempt"),
-            "spdt_tax_exempt":     mr.get("spdt_tax_exempt"),
-            "spdt2_tax_exempt":    mr.get("spdt2_tax_exempt"),
-            "grt_tax_exempt":      mr.get("grt_tax_exempt"),
-            "puc_tax_exempt":      mr.get("puc_tax_exempt"),
-            "bill_to_id":          mr.get("bill_to_id"),
-        },
-    )
-
-    # Fetch the now-active real contract row to copy fields to the default contract
-    real_r = await db.execute(
-        text("SELECT * FROM contract_renewal WHERE cust_id = :cid"),
-        {"cid": customer_id},
-    )
-    real_row = dict(real_r.mappings().fetchone() or {})
-
-    # Duplicate guard — skip if default contract already exists for this ESI
-    dup_default_r = await db.execute(
-        text(
-            "SELECT serial FROM contract_renewal"
-            " WHERE premise_id = :esi AND account_type = 'default' LIMIT 1"
-        ),
-        {"esi": esi_id},
-    )
-    if not dup_default_r.fetchone():
-        start = real_row.get("contract_start_date")
-        start_str = str(start) if start else str(date.today())
-        default_end = (
-            f"{int(start_str[:4]) + 30}{start_str[4:]}"
-            if start_str
-            else f"{date.today().year + 30}{str(date.today())[4:]}"
-        )
-        await db.execute(
-            text("""
-                INSERT INTO contract_renewal (
-                    premise_id, cust_id, status, account_type, contract_type,
-                    contract_rate, contract_start_date, contract_end_date,
-                    broker_code, broker_name, plan_group, other_charge,
-                    company_name, cust_first_name, cust_last_name, cust_email,
-                    billing_address, billing_city, billing_state, billing_zip
-                ) VALUES (
-                    :premise_id, NULL, 'active', 'default', 'Default',
-                    '0.1300', :contract_start_date, :contract_end_date,
-                    :broker_code, :broker_name, :plan_group, '0',
-                    :company_name, :cust_first_name, :cust_last_name, :cust_email,
-                    :billing_address, :billing_city, :billing_state, :billing_zip
-                )
-            """),
-            {
-                "premise_id":          esi_id,
-                "contract_start_date": start_str,
-                "contract_end_date":   default_end,
-                "broker_code":         real_row.get("broker_code"),
-                "broker_name":         real_row.get("broker_name"),
-                "plan_group":          real_row.get("plan_group"),
-                "company_name":        real_row.get("company_name"),
-                "cust_first_name":     real_row.get("cust_first_name"),
-                "cust_last_name":      real_row.get("cust_last_name"),
-                "cust_email":          real_row.get("cust_email"),
-                "billing_address":     real_row.get("billing_address"),
-                "billing_city":        real_row.get("billing_city"),
-                "billing_state":       real_row.get("billing_state"),
-                "billing_zip":         real_row.get("billing_zip"),
-            },
-        )
-    # TODO: Cron job pending — the day after a real contract's contract_end_date,
-    # if the ESI ID has an account_type='default' contract and the real contract
-    # status becomes 'expired', billing automatically switches to the default contract.
-
-    await db.execute(
-        text("UPDATE enrollment_masterroll SET status = 'active' WHERE customer_id = :cid"),
-        {"cid": customer_id},
-    )
-
-    await db.commit()
-    return {"ok": True, "customer_id": customer_id, "esi_id": esi_id}
+    return await _change(db, core.activate(db, customer_id, payload))
 
 
 @router.post("/cancel/{customer_id}")
@@ -1066,19 +804,8 @@ async def cancel_customer(
     db: AsyncSession = Depends(get_db),
     payload: dict = Depends(require_auth),
 ):
-    result = await db.execute(
-        text("SELECT customer_id FROM enrollment_masterroll WHERE customer_id = :cid"),
-        {"cid": customer_id},
-    )
-    if not result.fetchone():
-        raise HTTPException(status_code=404, detail="Customer not found")
-
-    await db.execute(
-        text("UPDATE enrollment_masterroll SET status = 'cancelled' WHERE customer_id = :cid"),
-        {"cid": customer_id},
-    )
-    await db.commit()
-    return {"ok": True, "customer_id": customer_id, "status": "cancelled"}
+    res = await _change(db, core.cancel(db, customer_id, payload))
+    return {**res, "status": "cancelled"}
 
 
 # ── Create Internal Batch (no Excel — Renewals / Assignments / B&E) ───────────
@@ -1093,197 +820,62 @@ async def create_internal_batch(
     db: AsyncSession = Depends(get_db),
     payload: dict = Depends(require_auth),
 ):
-    if not body.record_sids:
-        raise HTTPException(status_code=400, detail="No record sids provided")
+    """Renewals, B&E and Assignments that do not go to ERCOT. A Renewal or B&E
+    adds its contract to the customer at once. An Assignment makes a new
+    customer, active at once if its start date has come, else pending."""
+    try:
+        expanded = await _load_confirmations(db, body.record_sids)
+        batch_no = await _new_batch(db, payload, "internal")
 
-    sid_list = ",".join(str(s) for s in body.record_sids)
+        async def enroll_one(rec: dict, kind: str) -> dict:
+            start = core.to_date(rec.get("start_date"))
+            if kind in ("Renewal", "B&E"):
+                return await core.enroll_existing(db, rec, kind, start, batch_no, payload)
+            if kind != "Assignment":
+                raise EnrollmentError(f"A {kind} enrollment goes to ERCOT: use Generate MassRoll")
+            if rec.get("mvi") or rec.get("pmvi") or rec.get("switch_flag"):
+                raise EnrollmentError("This Assignment has a move-in or switch, so it goes to ERCOT: "
+                                      "use Generate MassRoll")
+            res = await core.enroll_new(db, rec, kind, start, batch_no, payload, {})
+            if start <= date.today():
+                cid = res["home"]["customer_id"]
+                try:
+                    async with db.begin_nested():
+                        await core.activate(db, cid, payload)
+                except EnrollmentError as e:
+                    res["notes"].append(f"Enrolled but not active yet: {e}")
+            else:
+                res["notes"].append(f"Starts {core.us_date(start)}: mark it active on that day")
+            return res
 
-    result = await db.execute(
-        text(f"""
-            SELECT
-                cl.sid, cl.esiid, cl.customer_name, cl.broker_code, cl.broker_name,
-                cl.start_date, cl.term, cl.contract_rate, cl.meter_fees,
-                cl.customer_email, cl.commission, cl.type_of_contract,
-                cl.billing_address, cl.billing_city, cl.billing_state, cl.billing_zip,
-                cl.plan_group, cl.plan_id, cl.cust_first_name, cl.cust_last_name
-            FROM confirmation_log cl
-            WHERE cl.sid IN ({sid_list})
-            ORDER BY cl.customer_name
-        """)
-    )
-    records = [dict(r) for r in result.mappings().all()]
-    if not records:
-        raise HTTPException(status_code=404, detail="No matching records found")
+        out = await _enroll_all(db, expanded, enroll_one)
+        await _close_batch(db, batch_no, len(out["done"]))
+    except BaseException:
+        await db.rollback()
+        raise
+    return {"batch_no": batch_no if out["done"] else None, "inserted": len(out["done"]),
+            "skipped": out["skipped"], "notes": out["notes"], "finished_sids": out["finished_sids"]}
 
-    pg_result = await db.execute(text(_load_plan_group_map_query()))
-    plan_group_map = {r[0]: r[1] for r in pg_result.fetchall()}
 
-    expanded = _expand_esiids(records, plan_group_map)
+# ── Existing customers: give every customer who has contracts a home ─────────
 
-    batch_r = await db.execute(text("SELECT COALESCE(MAX(id), 0) + 1 FROM enrollment_batches"))
-    batch_no = batch_r.scalar()
+@router.get("/existing-customers/check")
+async def check_existing_customers(
+    db: AsyncSession = Depends(get_db),
+    payload: dict = Depends(require_auth),
+):
+    """Trial run: totals and problems. Saves nothing."""
+    return enrollment_load.report(await enrollment_load.plan(db))
 
-    date_prefix = datetime.now().strftime("%y%m%d")
-    seq_r = await db.execute(
-        text("SELECT COUNT(*) FROM contract_renewal WHERE cust_id LIKE :prefix"),
-        {"prefix": f"{date_prefix}%"},
-    )
-    base_seq = seq_r.scalar() or 0
 
-    skipped = []
-    inserted_count = 0
-    for rec in expanded:
-        esi_id = rec.get("esiid") or ""
-        # .title() normalizes casing -- see docs/ENROLLMENT_RULES.md,
-        # "type_of_contract casing" note, 2026-09-22.
-        contract_type = str(rec.get("type_of_contract") or "Renewal").strip().title()
+class ExistingLoadRequest(BaseModel):
+    expected: int   # customers to create, as shown by the trial run
 
-        # Active-contract guard, branched by contract type per
-        # docs/ENROLLMENT_RULES.md "Active Contract Guard Rules" -- mirrors
-        # the guard in generate_masterroll() / contracts_confirm.py's
-        # /send-email. This endpoint exists specifically for Renewals /
-        # Assignments / B&E, all of which are EXPECTED to target an
-        # already-active ESI, so they must not be hard-blocked on that
-        # alone -- only New/Addition treats "already active" as the problem.
-        if esi_id and contract_type in ("New", "Addition"):
-            dup_r = await db.execute(
-                text(
-                    "SELECT cust_id, broker_code FROM contract_renewal"
-                    " WHERE premise_id = :esi"
-                    " AND status IN ('active', 'pending', 'going_final') LIMIT 1"
-                ),
-                {"esi": esi_id},
-            )
-            dup_row = dup_r.fetchone()
-            if dup_row:
-                existing_broker = dup_row[1] or "unknown"
-                incoming_broker = rec.get("broker_code") or "unknown"
-                if existing_broker == incoming_broker:
-                    reason = "Active contract exists (same broker on record)"
-                else:
-                    reason = (
-                        f"Active contract exists under a different broker"
-                        f" (on record: {existing_broker}, submitted: {incoming_broker})"
-                        " -- possible broker conflict, escalate before proceeding"
-                    )
-                skipped.append({
-                    "sid": rec.get("sid"),
-                    "esi_id": esi_id,
-                    "customer_name": rec.get("customer_name", ""),
-                    "reason": reason,
-                })
-                continue
 
-        elif esi_id and contract_type == "Renewal":
-            # Renewal-only 3-case start-date rule -- docs/ENROLLMENT_RULES.md
-            # Build Plan #6 (decided 2026-09-21). See utils/renewal_rules.py.
-            # Auto-corrects rec["start_date"] (cases 1/2, so the INSERT below
-            # picks up the resolved date) or skips the record (case 3).
-            new_start = _parse_enrollment_date(rec.get("start_date"))
-            new_start_d = datetime.strptime(new_start, "%Y-%m-%d").date() if new_start else None
-            raw_end_d, acct_type = await fetch_active_contract(db, esi_id)
-            # Ignore the account_type='default' fallback contract's
-            # artificial ~30-years-out end date -- treat it the same as
-            # "no active contract" so it can't force a bogus start date.
-            end_d = raw_end_d if acct_type != "default" else None
-            resolved_d, block_reason = resolve_renewal_start_date(date.today(), end_d, new_start_d)
-            if block_reason:
-                skipped.append({
-                    "sid": rec.get("sid"),
-                    "esi_id": esi_id,
-                    "customer_name": rec.get("customer_name", ""),
-                    "reason": f"Start date: {block_reason}",
-                })
-                continue
-            if resolved_d:
-                rec["start_date"] = resolved_d.strftime("%Y-%m-%d")
-
-        elif esi_id and contract_type == "B&E":
-            # B&E-only start-date rule -- docs/ENROLLMENT_RULES.md Build Plan
-            # #7 (decided 2026-09-21). See utils/renewal_rules.py. Unlike
-            # Renewal, the submitted start date passes through unchanged --
-            # the only guard is that a real, non-default active contract
-            # must exist to blend against.
-            new_start = _parse_enrollment_date(rec.get("start_date"))
-            new_start_d = datetime.strptime(new_start, "%Y-%m-%d").date() if new_start else None
-            end_d, acct_type = await fetch_active_contract(db, esi_id)
-            resolved_d, block_reason = resolve_be_start_date(new_start_d, end_d, acct_type)
-            if block_reason:
-                skipped.append({
-                    "sid": rec.get("sid"),
-                    "esi_id": esi_id,
-                    "customer_name": rec.get("customer_name", ""),
-                    "reason": f"Start date: {block_reason}",
-                })
-                continue
-            if resolved_d:
-                rec["start_date"] = resolved_d.strftime("%Y-%m-%d")
-
-        # Assignment (and any other type): no guard here.
-
-        cust_id = f"{date_prefix}{base_seq + inserted_count + 1:04d}"
-        inserted_count += 1
-        raw_rate = rec.get("contract_rate")
-        contract_rate = None
-        if raw_rate:
-            try:
-                contract_rate = round(float(str(raw_rate)) / 100, 6)
-            except (ValueError, TypeError):
-                contract_rate = None
-        await db.execute(
-            text("""
-                INSERT INTO contract_renewal (
-                    premise_id, cust_id, status, batch_no, account_type,
-                    contract_start_date, company_name,
-                    cust_first_name, cust_last_name, cust_email,
-                    billing_address, billing_city, billing_state, billing_zip,
-                    broker_code, broker_name, plan_group, plan_id, other_charge,
-                    contract_rate
-                ) VALUES (
-                    :premise_id, :cust_id, 'pending', :batch_no, 'standalone',
-                    :contract_start_date, :company_name,
-                    :cust_first_name, :cust_last_name, :cust_email,
-                    :billing_address, :billing_city, :billing_state, :billing_zip,
-                    :broker_code, :broker_name, :plan_group, :plan_id, :other_charge,
-                    :contract_rate
-                )
-            """),
-            {
-                "premise_id":          esi_id,
-                "cust_id":             cust_id,
-                "batch_no":            str(batch_no),
-                "contract_start_date": _parse_enrollment_date(rec.get("start_date")),
-                "company_name":        rec.get("customer_name") or "",
-                "cust_first_name":     rec.get("cust_first_name") or None,
-                "cust_last_name":      rec.get("cust_last_name") or None,
-                "cust_email":          rec.get("customer_email") or None,
-                "billing_address":     rec.get("billing_address") or None,
-                "billing_city":        rec.get("billing_city") or None,
-                "billing_state":       rec.get("billing_state") or None,
-                "billing_zip":         rec.get("billing_zip") or None,
-                "broker_code":         rec.get("broker_code") or None,
-                "broker_name":         rec.get("broker_name") or None,
-                "plan_group":          rec.get("plan_group") or "C1",
-                "plan_id":             rec.get("plan_id") or None,
-                "other_charge":        str(float(_clean_fee(rec.get("meter_fees")))),
-                "contract_rate":       contract_rate,
-            },
-        )
-
-    await db.execute(
-        text(f"UPDATE confirmation_log SET enroll_check = 1 WHERE sid IN ({sid_list})")
-    )
-    await db.execute(
-        text("""
-            INSERT INTO enrollment_batches (batch_no, generated_by, record_count, status)
-            VALUES (:batch_no, :generated_by, :record_count, 'internal')
-        """),
-        {
-            "batch_no":      str(batch_no),
-            "generated_by":  payload.get("username") or payload.get("email") or "unknown",
-            "record_count":  inserted_count,
-        },
-    )
-    await db.commit()
-
-    return {"batch_no": batch_no, "inserted": inserted_count, "skipped": skipped}
+@router.post("/existing-customers/load")
+async def load_existing_customers(
+    body: ExistingLoadRequest,
+    db: AsyncSession = Depends(get_db),
+    payload: dict = Depends(require_auth),
+):
+    return await _change(db, enrollment_load.load(db, body.expected, payload))

@@ -15,6 +15,7 @@ interface PendingRecord {
   contract_rate: string | null;
   meter_fees: string | null;
   lmp: number | null;
+  bundled?: number | null;
   tax_exempt: string | null;
   customer_email: string | null;
   contract_no: string | null;
@@ -30,6 +31,36 @@ interface PendingRecord {
   pmvi?: number | boolean | null;
   switch_flag?: number | boolean | null;
   enrol_type?: string | null;
+}
+
+interface EnrollIssue {
+  sid: number;
+  esi_id: string;
+  customer_name: string;
+  reason: string;
+}
+
+// The two batch endpoints answer a refusal with {message, skipped, finished_sids}.
+function errorText(e: any, fallback: string): string {
+  const d = e?.response?.data?.detail;
+  return (typeof d === "string" ? d : d?.message) || fallback;
+}
+
+function IssueList({ title, items, tone }: { title: string; items: EnrollIssue[]; tone: "amber" | "info" }) {
+  if (!items.length) return null;
+  return (
+    <div className="text-sm px-4 py-3 rounded-[var(--r-md)]" style={{ background: `var(--${tone}-light-tint)`, color: `var(--${tone}-light)` }}>
+      <div className="font-semibold">{title}</div>
+      <ul className="list-disc list-inside space-y-0.5 mt-1 text-xs">
+        {items.map((s, i) => (
+          <li key={i}>
+            <span className="font-mono">{s.esi_id || "No ESI ID"}</span>
+            {s.customer_name ? ` (${s.customer_name})` : ""}: {s.reason}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 const ERCOT_BASE_TYPES = new Set(["New", "now", "Addition"]);
@@ -52,7 +83,7 @@ function typeBadge(r: PendingRecord) {
       className="inline-block px-1.5 py-0.5 rounded-[var(--r-sm)] text-xs font-medium"
       style={{ background: "var(--accent-light-tint)", color: "var(--accent-light)" }}
     >
-      {label}{suffix}
+      {label}{suffix}{r.bundled ? " · Bundled" : ""}
     </span>
   );
 }
@@ -68,6 +99,7 @@ function EnrollmentNav() {
   const links = [
     { label: "Pending Enrollment", href: "/enrollment" },
     { label: "Batch History", href: "/enrollment/batches" },
+    { label: "Existing Customers", href: "/enrollment/existing" },
   ];
   return (
     <div className="flex gap-1 border-b mb-5" style={{ borderColor: "var(--ct-border-default)" }}>
@@ -228,7 +260,8 @@ export default function EnrollmentEngine() {
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [skipped, setSkipped] = useState<{esi_id: string; customer_name: string; reason: string}[]>([]);
+  const [skipped, setSkipped] = useState<EnrollIssue[]>([]);
+  const [notes, setNotes] = useState<EnrollIssue[]>([]);
   const selectAllErcotRef = useRef<HTMLInputElement>(null);
   const selectAllInternalRef = useRef<HTMLInputElement>(null);
 
@@ -273,6 +306,7 @@ export default function EnrollmentEngine() {
     setSelectedErcot(new Set());
     setSelectedInternal(new Set());
     setSkipped([]);
+    setNotes([]);
     setLoaded(false);
     try {
       const params: Record<string, string> = {};
@@ -326,6 +360,22 @@ export default function EnrollmentEngine() {
     });
   }
 
+  // Takes finished confirmations off the list; skipped ones stay to be fixed.
+  function applyResult(d: any) {
+    const finished = new Set<number>(d?.finished_sids || []);
+    setSkipped(d?.skipped || []);
+    setNotes(d?.notes || []);
+    setRecords((prev) => prev.filter((r) => !finished.has(r.sid)));
+    setSelectedErcot(new Set());
+    setSelectedInternal(new Set());
+  }
+
+  function applyRefusal(e: any, fallback: string) {
+    setError(errorText(e, fallback));
+    const d = e?.response?.data?.detail;
+    if (d?.skipped) applyResult(d);
+  }
+
   async function generateMassRoll() {
     const sids = Array.from(selectedErcot);
     if (!sids.length) return;
@@ -333,43 +383,27 @@ export default function EnrollmentEngine() {
     setError(null);
     setSuccessMsg(null);
     setSkipped([]);
+    setNotes([]);
     try {
       const res = await api.post(
         "/enrollment-engine/generate-masterroll",
-        { record_sids: sids, date_from: dateFrom || null, date_to: dateTo || null },
-        { responseType: "blob" }
+        { record_sids: sids, date_from: dateFrom || null, date_to: dateTo || null }
       );
-      const cd = res.headers["content-disposition"] || "";
-      const fnMatch = cd.match(/filename="([^"]+)"/);
-      const filename = fnMatch ? fnMatch[1] : "MasterRoll.xlsx";
-      const url = URL.createObjectURL(new Blob([res.data]));
+      const { filename, file, batch_no, inserted } = res.data;
+      const bytes = Uint8Array.from(atob(file), (c) => c.charCodeAt(0));
+      const url = URL.createObjectURL(new Blob([bytes]));
       const a = document.createElement("a");
       a.href = url;
       a.download = filename;
       a.click();
       URL.revokeObjectURL(url);
 
-      const skippedHeader = res.headers["x-enrollment-skipped"];
-      const skippedList: {esi_id: string; customer_name: string; reason: string}[] = skippedHeader
-        ? (() => { try { return JSON.parse(skippedHeader); } catch { return []; } })()
-        : [];
-      setSkipped(skippedList);
-
-      const generatedSet = new Set(sids);
-      setRecords((prev) => prev.filter((r) => !generatedSet.has(r.sid)));
-      setSelectedErcot(new Set());
-      const enrolledCount = sids.length - skippedList.length;
+      applyResult(res.data);
       setSuccessMsg(
-        `MasterRoll generated — ${enrolledCount} record${enrolledCount !== 1 ? "s" : ""} enrolled. File: ${filename}`
+        `Batch #${batch_no}: ${inserted} ESI ID${inserted !== 1 ? "s" : ""} enrolled. File: ${filename}`
       );
     } catch (e: any) {
-      if (e?.response?.data instanceof Blob) {
-        const text = await e.response.data.text();
-        try { setError(JSON.parse(text)?.detail || "Generation failed"); }
-        catch { setError("Generation failed"); }
-      } else {
-        setError(e?.response?.data?.detail || "Generation failed");
-      }
+      applyRefusal(e, "Generation failed");
     } finally {
       setGenerating(false);
     }
@@ -382,18 +416,20 @@ export default function EnrollmentEngine() {
     setError(null);
     setSuccessMsg(null);
     setSkipped([]);
+    setNotes([]);
     try {
       const res = await api.post("/enrollment-engine/create-internal-batch", { record_sids: sids });
-      const { batch_no, inserted, skipped: sk } = res.data;
-      setSkipped(sk || []);
-      const processedSet = new Set(sids);
-      setRecords((prev) => prev.filter((r) => !processedSet.has(r.sid)));
-      setSelectedInternal(new Set());
-      setSuccessMsg(
-        `Internal batch #${batch_no} created — ${inserted} record${inserted !== 1 ? "s" : ""} queued. Go to Batch History to mark active.`
-      );
+      const { batch_no, inserted } = res.data;
+      applyResult(res.data);
+      if (batch_no) {
+        setSuccessMsg(
+          `Internal batch #${batch_no}: ${inserted} ESI ID${inserted !== 1 ? "s" : ""} processed. See Batch History.`
+        );
+      } else {
+        setError("Nothing was processed");
+      }
     } catch (e: any) {
-      setError(e?.response?.data?.detail || "Failed to create internal batch");
+      applyRefusal(e, "Failed to create internal batch");
     } finally {
       setCreatingInternal(false);
     }
@@ -454,23 +490,8 @@ export default function EnrollmentEngine() {
             {successMsg}
           </div>
         )}
-        {skipped.length > 0 && (
-          <div className="text-sm px-4 py-3 rounded-[var(--r-md)] space-y-1" style={{ background: "var(--amber-light-tint)", color: "var(--amber-light)" }}>
-            <div className="font-semibold">
-              {skipped.length} ESI ID{skipped.length !== 1 ? "s" : ""} skipped — active contract already exists:
-            </div>
-            <ul className="list-disc list-inside space-y-0.5 mt-1">
-              {skipped.map((s) => (
-                <li key={s.esi_id} className="font-mono text-xs">
-                  {s.esi_id}{s.customer_name ? ` — ${s.customer_name}` : ""}
-                </li>
-              ))}
-            </ul>
-            <div className="text-xs mt-1" style={{ opacity: 0.85 }}>
-              Cancel the existing contracts before re-enrolling these ESI IDs.
-            </div>
-          </div>
-        )}
+        <IssueList title={`${skipped.length} not enrolled`} items={skipped} tone="amber" />
+        <IssueList title="Please note" items={notes} tone="info" />
 
         {/* Results */}
         {loaded && (

@@ -150,6 +150,37 @@ to ERCOT.
 
 ---
 
+## Homes, customer IDs and contracts (built locally 2026-12-23, not live)
+
+Code: `api/controllers/enrollment_core.py`, `enrollment_load.py`; migration 085.
+Where this differs from the older sections below, this section is current.
+
+- Enrolling an ESI ID creates its home (`enrollment_masterroll` row), customer
+  ID, default contract and new contract together, or nothing.
+- Default contract: rate and length per company (`DEFAULT_CONTRACT_RATE`
+  0.1300 $/kWh, `DEFAULT_CONTRACT_YEARS` 30).
+- Renewal and B&E keep the home and customer ID. A Renewal with no active
+  contract is refused.
+- MassRoll takes New, Addition, and Assignment with a move-in or switch. The
+  internal batch takes Renewal, B&E and plain Assignment.
+- Assignment gives a new home and customer ID. The old home goes to
+  `going_final`, its contracts end on the new start day, and its contracts that
+  had not started are cancelled. A start of today or earlier is active at once;
+  a later one waits for Mark Active.
+- One ESI ID can hold at most one active, one going-final and one open
+  (pending/submitted) home; the database refuses a second.
+- Cancel works on pending and submitted enrollments only.
+- Contract end date is saved and is exclusive: the next contract starts that day.
+- Due days and late fee % come from the confirmation; blank = company default.
+- Bundled: the rate includes TDSP charges. Billing side: `BILLING_ENGINE.md` §5.2.
+- A tax exemption on the confirmation shows a note; the 8 flags are not set yet.
+- Refused records stay in the pending list, each with its reason.
+- Every change is saved in `enrollment_history` with who and when.
+- Existing customers: Enrollment > Existing Customers. The check saves nothing;
+  the load needs a yes and stops if the count changed since the check.
+
+---
+
 ## Implementation Status (as of 2026-09-21)
 
 ### Done

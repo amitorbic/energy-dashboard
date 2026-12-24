@@ -1140,6 +1140,19 @@ def _parse_guard_date(d):
     return None
 
 
+def _billing_term(value, name: str, low: int, high: int, whole: bool = False):
+    """An optional number from the form: blank = use the company's default."""
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        n = None
+    if n is None or not low <= n <= high or (whole and n != int(n)):
+        raise HTTPException(status_code=400, detail=f"{name} must be a number from {low} to {high}")
+    return int(n) if whole else n
+
+
 @router.post("/send-email")
 async def send_confirmation_email(request: Request, db: AsyncSession = Depends(get_db)):
     payload = await request.json()
@@ -1278,6 +1291,9 @@ async def send_confirmation_email(request: Request, db: AsyncSession = Depends(g
             "tax_exempt": payload.get("tax_exempt", ""),
             "meter_fees": payload.get("meter_fees", "0"),
             "lmp": 1 if payload.get("lmp") else 0,
+            "bundled": 1 if payload.get("bundled") else 0,
+            "due_days": _billing_term(payload.get("due_days"), "Due days", 0, 120, whole=True),
+            "late_fee_pct": _billing_term(payload.get("late_fee_pct"), "Late fee %", 0, 100),
             "sent_by": payload.get("sent_by", ""),
             "date_modified": date.today().strftime("%m/%d/%y"),
             "volumes": payload.get("volumes", ""),
@@ -1389,6 +1405,8 @@ async def send_confirmation_email(request: Request, db: AsyncSession = Depends(g
 
         return {"sid": sid, "status": "sent", "to": to_email}
 
+    except HTTPException:
+        raise
     except Exception as e:
         import traceback
 

@@ -31,8 +31,16 @@ NO_CUSTOMER_ID = "no_customer_id"
 # possible (user, 2026-12-23): a big error, red-flagged, revert only.
 ESI_ENROLLED_TWICE = "esi_has_two_active_customer_ids"
 
+# Not an exception, only a mark: every contract of the period is bundled, so
+# the TDSP's charges are in the contract rate and are not billed again.
+BUNDLED = "bundled_contract"
+
+# The period has a bundled and a non-bundled contract. The TDSP bills the
+# whole period in one amount, so it is charged in full and a person decides.
+BUNDLED_MIXED = "bundled_and_non_bundled_contracts"
+
 # Exceptions that hold a bill back from posting until approved.
-HOLD = (SUB_DUE_DAYS, CONTRACT_OVERLAP, NO_CUSTOMER_ID, ESI_ENROLLED_TWICE)
+HOLD = (SUB_DUE_DAYS, CONTRACT_OVERLAP, NO_CUSTOMER_ID, ESI_ENROLLED_TWICE, BUNDLED_MIXED)
 
 # Held exceptions that cannot be approved: the bill must be reverted and the
 # cause fixed (user, 2026-12-23: contracts must never cover the same days).
