@@ -1,6 +1,6 @@
 from typing import Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, UploadFile, File
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from utils.database import get_db
@@ -355,6 +355,64 @@ async def get_billing_period(
     return result
 
 
+# A period with one of these flags can't be approved, one by one or in bulk.
+_APPROVE_BLOCKING = ("expired_contract", "contract_coverage_gap")
+
+
+@router.post("/periods/bulk-approve")
+async def bulk_approve_periods(
+    body: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Mass approve: draft or reviewed → approved in one call, with the same
+    checks as PATCH /periods/{id}/status. One that can't be approved is skipped
+    with a reason; the rest are committed together."""
+    import json
+    raw_ids = body.get("billing_period_ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise HTTPException(status_code=422, detail="billing_period_ids must be a non-empty list")
+    try:
+        ids = list(dict.fromkeys(int(i) for i in raw_ids))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="billing_period_ids must be numbers")
+
+    rows = await db.execute(
+        text("SELECT id, status, flags FROM billing_periods WHERE id IN :ids FOR UPDATE")
+        .bindparams(bindparam("ids", expanding=True)),
+        {"ids": ids},
+    )
+    found = {r[0]: (r[1], r[2]) for r in rows.fetchall()}
+
+    results, approve = [], []
+    for bp_id in ids:
+        reason = None
+        if bp_id not in found:
+            reason = f"Billing period {bp_id} not found"
+        else:
+            status, flags_raw = found[bp_id]
+            flags = json.loads(flags_raw) if flags_raw else []
+            blocking = [f for f in flags if f in _APPROVE_BLOCKING]
+            if status not in ("draft", "reviewed"):
+                reason = f"Already {status}"
+            elif blocking:
+                reason = ("Blocked by " + ", ".join(f.replace("_", " ") for f in blocking)
+                          + ". Resolve the contract issue before approving.")
+        if reason:
+            results.append({"id": bp_id, "success": False, "reason": reason})
+        else:
+            approve.append(bp_id)
+            results.append({"id": bp_id, "success": True})
+
+    if approve:
+        await db.execute(
+            text("UPDATE billing_periods SET status = 'approved' WHERE id IN :ids")
+            .bindparams(bindparam("ids", expanding=True)),
+            {"ids": approve},
+        )
+    await db.commit()
+    return {"results": results, "succeeded": len(approve), "skipped": len(ids) - len(approve)}
+
+
 @router.patch("/periods/{period_id}/status")
 async def update_period_status(
     period_id: int,
@@ -395,7 +453,7 @@ async def update_period_status(
         )
         flags_raw = flags_r.scalar()
         flags = json.loads(flags_raw) if flags_raw else []
-        blocking = [f for f in flags if f in ("expired_contract", "contract_coverage_gap")]
+        blocking = [f for f in flags if f in _APPROVE_BLOCKING]
         if blocking:
             raise HTTPException(
                 status_code=409,

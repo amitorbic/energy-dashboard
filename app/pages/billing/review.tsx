@@ -244,12 +244,92 @@ const READY_EXCEPTIONS: Record<string, string> = {
     "Two or more active contracts cover the same days. Enrollment issue: fix the contracts, then revert the period",
 };
 
-function ReadyToBillTable({ rows, loading }: { rows: ReadyToBill[]; loading: boolean }) {
+interface ApproveOutcome {
+  succeeded: number;
+  skipped: { id: number; label: string; reason: string }[];
+}
+
+function ReadyToBillTable({ rows, loading, onRefresh }: {
+  rows: ReadyToBill[];
+  loading: boolean;
+  onRefresh: () => Promise<void>;
+}) {
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [busy, setBusy]         = useState(false);
+  const [error, setError]       = useState("");
+  const [outcome, setOutcome]   = useState<ApproveOutcome | null>(null);
+
+  // Only rows on screen count, so a refresh can't leave hidden ones selected.
+  const chosen = rows.filter((r) => selected.has(r.id));
+  const allSelected = rows.length > 0 && chosen.length === rows.length;
+
+  const toggle = (id: number) => setSelected((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const toggleAll = () => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)));
+
+  const approve = async () => {
+    const n = chosen.length;
+    if (!window.confirm(`Approve ${n} billing period${n === 1 ? "" : "s"}?`)) return;
+    setBusy(true);
+    setError("");
+    setOutcome(null);
+    try {
+      const res = await api.post("/billing-engine/periods/bulk-approve", {
+        billing_period_ids: chosen.map((r) => r.id),
+      });
+      const labels = new Map(chosen.map((r) => [r.id, `${r.esi_id}, ${period(r.service_start, r.service_end)}`]));
+      const results: { id: number; success: boolean; reason?: string }[] = res.data.results;
+      setOutcome({
+        succeeded: res.data.succeeded,
+        skipped: results.filter((x) => !x.success)
+          .map((x) => ({ id: x.id, label: labels.get(x.id) ?? String(x.id), reason: x.reason ?? "" })),
+      });
+      setSelected(new Set());
+      await onRefresh();
+    } catch (e: any) {
+      const d = e?.response?.data?.detail;
+      setError(typeof d === "string" ? d : "Approve failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="overflow-x-auto">
+      <div className="px-3 py-2.5 flex items-center gap-3 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-muted)" }}>
+        <button
+          onClick={approve}
+          disabled={busy || loading || chosen.length === 0}
+          className="px-3 py-1.5 rounded-[var(--r-sm)] font-medium disabled:opacity-40"
+          style={{ background: "var(--accent-light)", color: "#fff" }}
+        >
+          {busy ? "Approving…" : `Approve selected (${chosen.length})`}
+        </button>
+        <span>Approved periods move to Invoices, where the bills are generated.</span>
+      </div>
+      {error && (
+        <div className="px-3 py-2 text-xs" style={{ background: "var(--danger-light-tint)", color: "var(--danger-light)" }}>{error}</div>
+      )}
+      {outcome && (
+        <div className="px-3 py-2 text-xs border-b" style={{ borderColor: "var(--ct-border-subtle)", color: "var(--ct-text-secondary)" }}>
+          <p>{outcome.succeeded} approved, {outcome.skipped.length} skipped.</p>
+          {outcome.skipped.length > 0 && (
+            <ul className="mt-1 max-h-40 overflow-y-auto" style={{ color: "var(--danger-light)" }}>
+              {outcome.skipped.map((s) => <li key={s.id}>{s.label}: {s.reason}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
       <table className="w-full text-xs">
         <thead className="border-b" style={{ background: "var(--ct-surface-hover)", borderColor: "var(--ct-border-subtle)" }}>
           <tr>
+            <th className="px-3 py-2.5 text-left w-8">
+              <input type="checkbox" aria-label="Select all" checked={allSelected}
+                disabled={busy || loading || rows.length === 0} onChange={toggleAll} />
+            </th>
             <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>ESI ID</th>
             <th className="px-3 py-2.5 text-left font-medium" style={{ color: "var(--ct-text-muted)" }}>Service Period</th>
             <th className="px-3 py-2.5 text-right font-medium" style={{ color: "var(--ct-text-muted)" }}>Days</th>
@@ -262,9 +342,9 @@ function ReadyToBillTable({ rows, loading }: { rows: ReadyToBill[]; loading: boo
         </thead>
         <tbody className="divide-y" style={{ borderColor: "var(--ct-border-subtle)" }}>
           {loading ? (
-            <EmptyRow cols={8} msg="Loading…" />
+            <EmptyRow cols={9} msg="Loading…" />
           ) : rows.length === 0 ? (
-            <EmptyRow cols={8} msg="No billing periods ready to bill." />
+            <EmptyRow cols={9} msg="No billing periods ready to bill." />
           ) : (
             rows.map((r) => {
               // contract_rate is stored as decimal (e.g. 0.054321) — display as ¢/kWh
@@ -274,6 +354,10 @@ function ReadyToBillTable({ rows, loading }: { rows: ReadyToBill[]; loading: boo
               const exc = flags.filter((f) => f in READY_EXCEPTIONS);
               return (
                 <tr key={r.id} className="transition-colors hover:bg-[var(--ct-surface-hover)]">
+                  <td className="px-3 py-2">
+                    <input type="checkbox" aria-label={`Select ${r.esi_id}, ${period(r.service_start, r.service_end)}`}
+                      checked={selected.has(r.id)} disabled={busy || loading} onChange={() => toggle(r.id)} />
+                  </td>
                   <td className="px-3 py-2 font-mono" style={{ color: "var(--ct-text-primary)" }}>{r.esi_id}</td>
                   <td className="px-3 py-2 whitespace-nowrap" style={{ color: "var(--ct-text-secondary)" }}>
                     {period(r.service_start, r.service_end)}
@@ -416,7 +500,7 @@ export default function BillingReviewPage() {
             <UnknownChargesTable rows={unknown} loading={loading} />
           )}
           {activeTab === "ready" && (
-            <ReadyToBillTable rows={ready} loading={loading} />
+            <ReadyToBillTable rows={ready} loading={loading} onRefresh={loadAll} />
           )}
         </div>
       </div>
