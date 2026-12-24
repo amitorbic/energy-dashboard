@@ -104,10 +104,11 @@ async def main() -> None:
     try:
         async with _tenant_factory() as db:
             if a.what == "list":
-                rows = (await db.execute(text("SELECT name, email, must_change_password, access_until FROM users "
-                                              "WHERE role = :r ORDER BY name"), {"r": ROLE})).all()
-                for n, e, must, until in rows:
+                rows = (await db.execute(text("SELECT name, email, must_change_password, access_until, last_login "
+                                              "FROM users WHERE role = :r ORDER BY name"), {"r": ROLE})).all()
+                for n, e, must, until, seen in rows:
                     print(f"{n} <{e}>  {'until ' + str(until) if until else 'no end date'}"
+                          f"  {'last login ' + seen.strftime('%Y-%m-%d %H:%M') + ' (server time)' if seen else 'no login yet'}"
                           f"{'  (has not chosen a password yet)' if must else ''}")
                 print(f"{len(rows)} testers.")
                 return

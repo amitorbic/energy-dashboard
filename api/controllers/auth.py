@@ -1,10 +1,13 @@
 import hashlib
+import logging
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 from models.schemas import LoginRequest, LoginResponse
 from utils import tester_access
 from utils.jwt_util import create_token
 from utils.tenant_module_config import get_configured_modules
+
+logger = logging.getLogger(__name__)
 
 # MD5 is a known-weak hash. Flagged as a real security concern but explicitly
 # out of scope here -- changing it touches every existing login/user row.
@@ -49,6 +52,15 @@ async def login_user(
 
     if not user:
         return LoginResponse(success=False, message="Invalid login or password")
+
+    # When this login last signed in (migration 089). Never stops a login:
+    # if the column is missing or the write fails, the sign-in still goes on.
+    try:
+        await db.execute(text("UPDATE users SET last_login = NOW() WHERE uid = :uid"), {"uid": user.uid})
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        logger.warning("could not record last_login for uid %s", user.uid)
 
     # Config-based entitlements for this phase -- see
     # docs/ORBIC_PRODUCT_MODULARIZATION_SCOPE.md section 15. Missing/empty
