@@ -14,6 +14,9 @@ Rules this tool enforces:
   * apply refuses when an earlier migration is still pending (unless
     --out-of-order), when live already has some or all of the changes, or
     when the migration is already in the Applied log.
+  * a migration whose Pending row in docs/DB_MIGRATIONS.md says SUPERSEDED
+    (e.g. 050, replaced by 051) is settled: it is not pending, it does not
+    hold back later ones, and apply refuses to run it.
   * mysql stops at the first error; the tool then stops too.
   * mark only moves a migration whose changes were checked on live: after a
     verified apply, or after `--ran-by-hand "<note>"` and a passing check now.
@@ -233,6 +236,17 @@ def applied_in_doc() -> set[str]:
     return nums
 
 
+def superseded_in_doc() -> set[str]:
+    """Migration numbers whose Pending row says SUPERSEDED: never to be run."""
+    lines, pend, applied, _ = _doc_sections()
+    nums = set()
+    for l in lines[pend:applied]:
+        m = re.match(r"\| `(\d{3})_\w+\.sql` \|", l)
+        if m and "SUPERSEDED" in l:
+            nums.add(m.group(1))
+    return nums
+
+
 def mark_in_doc(fname: str, note: str) -> None:
     lines, pend, applied, after = _doc_sections()
     row = next((i for i in range(pend, applied) if lines[i].startswith(f"| `{fname}`")), None)
@@ -274,8 +288,12 @@ def cmd_status(_args) -> int:
     cfg = load_config()
     files = migration_files()
     logged = applied_in_doc()
-    pending = [n for n in sorted(files) if n not in logged and n not in _MASTER_ONLY]
-    say(f"{len(files)} migrations; {len(files) - len(pending)} in the Applied log (or presumed live); {len(pending)} pending")
+    gone = superseded_in_doc() - logged
+    pending = [n for n in sorted(files) if n not in logged and n not in _MASTER_ONLY and n not in gone]
+    say(f"{len(files)} migrations; {len(files) - len(pending) - len(gone & set(files))} in the Applied log "
+        f"(or presumed live); {len(gone & set(files))} superseded (never run); {len(pending)} pending")
+    for n in sorted(gone & set(files)):
+        say(f"  superseded, skipped: {files[n]}")
     for db in cfg["databases"]:
         have = live_schema(cfg, db)
         say(f"\n{db}")
@@ -338,7 +356,11 @@ def cmd_apply(args) -> int:
     logged = applied_in_doc()
     if num in logged:
         raise DeployError(f"{fname} is already in the Applied log of docs/DB_MIGRATIONS.md")
-    earlier = [files[n] for n in sorted(files) if n < num and n not in logged and n not in _MASTER_ONLY]
+    gone = superseded_in_doc() - logged
+    if num in gone:
+        raise DeployError(f"{fname} is marked SUPERSEDED in docs/DB_MIGRATIONS.md: it must not be run")
+    earlier = [files[n] for n in sorted(files)
+               if n < num and n not in logged and n not in _MASTER_ONLY and n not in gone]
     if earlier and not args.out_of_order:
         raise DeployError("earlier migrations are still pending: " + ", ".join(earlier)
                           + "\n  Apply those first, or pass --out-of-order if the order is deliberate.")
