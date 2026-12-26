@@ -396,8 +396,9 @@ Layer 4 [done]  7-Day Override - ercot_lfc_history (LFC scraper configured to ru
 ### Self-Healing System (Built - see Monitoring System)
 
 ```
-Checkpoint 1: 7-Day Mirror Test - our forecast vs ERCOT 7-day
-              +/-5% = Green, >10% = Red Alert
+Checkpoint 1: Company Forecast Check - what the Position screen serves (ERCOT forecast
+              x company shape x volume level) vs the company's settled load
+              <=5% = Green, >10% = Red Alert; Red if shape/level missing or >21 days old
 
 Checkpoint 2: Historical Backtest - blind test on 12yr data
               "Pretend today is July 2022, forecast next 7 days"
@@ -478,7 +479,9 @@ Runs: configured nightly at midnight (00:00) via PM2 (ecosystem.monitoring.confi
 Table: forecast_checkpoints
 
 ### Four Checkpoints
-1. 7-Day Mirror Test - ERCOT Shape forecast vs ercot_lfc_history
+1. Company Forecast Check - ERCOT's day-before forecast (ercot_lfc_history) x rep_load_shape x rep_load_level
+   vs settled load (portfolio_load_with_losses) for the latest settled days; also RED if the
+   shape or level is missing or the level is older than 21 days
    GREEN <=5%, YELLOW <=10%, RED >10%
    
 2. Historical Backtest - DNA forecast vs ercot_load_history actuals
@@ -491,7 +494,7 @@ Table: forecast_checkpoints
 4. Portfolio Ratio Check - portfolio/ERCOT ratio vs baseline
    GREEN within 50%, RED >50% drift
 
-Notes (INFERRED from checkpoint_runner.py): checkpoint 1 mirrors the forecast using portfolio_load_annual (the pre-per-day logic); checkpoint 4 sums annual_kwh of all customer_forecast_dates rows with no date filter (includes expired and Future meters).
+Notes (INFERRED from checkpoint_runner.py): checkpoint 4 sums annual_kwh of all customer_forecast_dates rows with no date filter (includes expired and Future meters).
 
 ### API Endpoints
 GET /api/monitoring/checkpoints         -> latest results

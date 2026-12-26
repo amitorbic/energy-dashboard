@@ -5,12 +5,10 @@ Nightly sanity checks for the forecast engine ("layer cake"). Each checkpoint
 scores itself GREEN / YELLOW / RED and the result is upserted into
 forecast_checkpoints (one row per checkpoint_id per run_date).
 
-Checkpoint 1 — 7-Day Mirror Test
-  Our ERCOT Shape forecast (live-contract MWh x ercot_shape_loadzone)
-  vs the LFC-scaled forecast (ercot_lfc_history x customer_share, same live-contract MWh) for the
-  next 7 days — the same two branches Layer 4 in get_forecast_data()
-  chooses between. Large disagreement between them means one of the two
-  inputs has drifted.
+Checkpoint 1 — Company Forecast Check
+  What the Position screen serves for the next day (ERCOT's pre-delivery forecast x this
+  company's own shape x its volume level) against the company's own settled load, for the
+  latest settled days. Also fails if the company shape or volume level is missing or stale.
 
 Checkpoint 2 — Historical Backtest
   Rebuilds the Layer-1 DNA baseline from ercot_load_history using only data
@@ -46,6 +44,7 @@ import aiomysql
 from dotenv import load_dotenv
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from utils.company_shape import LEVEL_MAX_AGE
 from utils.zone_mapping import DB_COL_TO_ZONE, weather_to_load, get_load_zones
 
 load_dotenv()
@@ -77,7 +76,7 @@ OUTLIER_THRESHOLD = 3.0
 WEATHER_COLS = list(DB_COL_TO_ZONE.keys())  # coast, east, far_west, north, north_central, south_central, southern, west
 
 CHECKPOINT_NAMES = {
-    1: "7-Day Mirror Test",
+    1: "Company Forecast Check",
     2: "Historical Backtest",
     3: "Energy Balance Sanity",
     4: "Portfolio Ratio Check",
@@ -137,118 +136,165 @@ async def live_contract_mwh_by_zone(conn, on_day: date) -> dict:
     return out
 
 
-# ── Checkpoint 1 — 7-Day Mirror Test ────────────────────────────────────────
-async def checkpoint_1_mirror_test(conn) -> dict:
-    zones = get_load_zones()
-    today = date.today()
-    start, end = today, today + timedelta(days=7)
-    year = today.year
+# ── Checkpoint 1 — Company Forecast Check ───────────────────────────────────
+def pick_publication(rows: list) -> dict:
+    """{(delivery_date, he): row} -- one publication per hour, never an average: the pre-7 AM one
+    if there is one (latest of those), otherwise the latest. rows: (delivery_date, he, publish_time, values)."""
+    chosen: dict = {}
+    for d, he, ptime, values in rows:
+        before_7 = ptime < timedelta(hours=7)
+        key = (d, int(he))
+        best = chosen.get(key)
+        if best is None or (before_7, ptime) > (best[0], best[1]):
+            chosen[key] = (before_7, ptime, values)
+    return {k: v[2] for k, v in chosen.items()}
 
-    portfolio_annual = await live_contract_mwh_by_zone(conn, today)
 
-    async with conn.cursor() as cur:
-        await cur.execute(
-            "SELECT load_zone, MAX(base_total) FROM forecast_growth_factors "
-            "WHERE base_year = %s GROUP BY load_zone",
-            (BASE_YEAR,),
-        )
-        ercot_zone_annual = {r[0]: to_float(r[1]) for r in await cur.fetchall()}
-
-    customer_share = {
-        z: (portfolio_annual.get(z, 0.0) / ercot_zone_annual[z])
-        if ercot_zone_annual.get(z)
-        else 0.0
-        for z in zones
-    }
-
-    # Our ERCOT Shape forecast, by delivery day
-    async with conn.cursor() as cur:
-        await cur.execute(
-            """
-            SELECT oper_date, load_zone, hourly_shape, daily_shape, monthly_shape
-            FROM   ercot_shape_loadzone
-            WHERE  oper_date BETWEEN %s AND %s
-            """,
-            (start, end),
-        )
-        shape_rows = await cur.fetchall()
-
-    our_by_date: dict[date, float] = {}
-    for oper_date, load_zone, hourly_shape, daily_shape, monthly_shape in shape_rows:
-        if hourly_shape is None or daily_shape is None or monthly_shape is None:
-            continue
-        annual = portfolio_annual.get(load_zone, 0.0)
-        if not annual:
-            continue
-        mwh = annual * to_float(hourly_shape) * to_float(daily_shape) * to_float(monthly_shape)
-        our_by_date[oper_date] = our_by_date.get(oper_date, 0.0) + mwh
-
-    # LFC-scaled forecast, by delivery day (mirrors Layer 4 in get_forecast_data)
-    async with conn.cursor() as cur:
-        await cur.execute(
-            """
-            SELECT delivery_date, hour_ending,
-                   AVG(coast), AVG(east), AVG(far_west), AVG(north),
-                   AVG(north_central), AVG(south_central), AVG(southern), AVG(west)
-            FROM   ercot_lfc_history
-            WHERE  delivery_date BETWEEN %s AND %s
-            GROUP  BY delivery_date, hour_ending
-            """,
-            (start, end),
-        )
-        lfc_rows = await cur.fetchall()
-
-    lfc_by_date: dict[date, float] = {}
-    for row in lfc_rows:
-        delivery_date = row[0]
-        col_vals = dict(zip(WEATHER_COLS, row[2:]))
-        grouped = {z: 0.0 for z in zones}
-        for db_col, val in col_vals.items():
-            if val is None:
+def forecast_day_mwh(lfc_by_he: dict, d: date, share: dict, level: dict) -> dict:
+    """{zone: MWh} for one day: ERCOT zone MW x the company's share x its volume level.
+    lfc_by_he: {he: {zone: MW}}. Returns {} unless all 24 hours are there."""
+    if any(he not in lfc_by_he for he in range(1, 25)):
+        return {}
+    out: dict = {}
+    for he in range(1, 25):
+        for zone, mw in lfc_by_he[he].items():
+            s = share.get((zone, d.month, d.weekday(), he))
+            if s is None:
                 continue
-            lz = weather_to_load(DB_COL_TO_ZONE[db_col])
-            if lz in grouped:
-                grouped[lz] += to_float(val)
-        hour_mwh = sum(grouped[z] * customer_share.get(z, 0.0) for z in zones)
-        lfc_by_date[delivery_date] = lfc_by_date.get(delivery_date, 0.0) + hour_mwh
+            out[zone] = out.get(zone, 0.0) + mw * s * level.get(zone, 1.0)
+    return out
 
-    common_dates = sorted(set(our_by_date) & set(lfc_by_date))
-    deviations = []
-    per_day = []
-    for d in common_dates:
-        our_mwh = our_by_date[d]
-        lfc_mwh = lfc_by_date[d]
-        if lfc_mwh:
-            dev = abs(our_mwh - lfc_mwh) / lfc_mwh * 100
-            deviations.append(dev)
-        else:
-            dev = None
-        per_day.append({
-            "date": d.isoformat(),
-            "our_forecast_mwh": round(our_mwh, 2),
-            "lfc_forecast_mwh": round(lfc_mwh, 2),
-            "deviation_pct": round(dev, 2) if dev is not None else None,
-        })
 
-    if not deviations:
-        return {
-            "status": "RED",
-            "score": None,
-            "threshold_green": 5.0,
-            "threshold_red": 10.0,
-            "message": "No overlapping shape/LFC forecast data available for the next 7 days.",
-            "details": {"days": per_day},
-        }
+def grade_company_forecast(level_age_days, has_shape: bool, errors: list) -> tuple:
+    """(status, message). Staleness and accuracy each can fail it; the worse one wins."""
+    problems, status = [], "GREEN"
+    rank = {"GREEN": 0, "YELLOW": 1, "RED": 2}
 
-    avg_deviation = statistics.mean(deviations)
-    status = grade(avg_deviation, 5.0, 10.0)
+    def worse(new):
+        nonlocal status
+        if rank[new] > rank[status]:
+            status = new
+
+    if not has_shape:
+        problems.append("no company load shape has been built yet")
+        worse("RED")
+    elif level_age_days is None:
+        problems.append("no volume level yet, so the shape runs at 1.0")
+        worse("RED")
+    elif level_age_days > LEVEL_MAX_AGE:
+        problems.append(f"volume level is {level_age_days} days old (forecast ignores it after {LEVEL_MAX_AGE})")
+        worse("RED")
+    elif level_age_days > LEVEL_MAX_AGE // 2:
+        problems.append(f"volume level is {level_age_days} days old")
+        worse("YELLOW")
+
+    if errors:
+        avg = statistics.mean(errors)
+        worse(grade(avg, 5.0, 10.0))
+        problems.append(f"avg error {avg:.2f}% over {len(errors)} settled day(s)")
+    else:
+        problems.append("no settled day could be compared with a published ERCOT forecast")
+        worse("YELLOW")
+    return status, "; ".join(problems).capitalize() + "."
+
+
+async def checkpoint_1_company_forecast(conn) -> dict:
+    """What the Position screen serves for the next-day forecast (ERCOT's forecast x this
+    company's own shape x its volume level) against this company's own settled load."""
+    today = date.today()
+    share: dict = {}
+    level: dict = {}
+    level_to = None
+    has_shape = False
+    async with conn.cursor() as cur:
+        try:
+            await cur.execute(
+                "SELECT zone, month, day_of_week, hour_ending, avg_share FROM rep_load_shape WHERE rep_id = 'default'")
+            for z, m, w, he, v in await cur.fetchall():
+                share[(z, int(m), int(w), int(he))] = to_float(v)
+            has_shape = bool(share)
+            await cur.execute("SELECT zone, level, window_to FROM rep_load_level WHERE rep_id = 'default'")
+            for z, v, wt in await cur.fetchall():
+                level[z] = to_float(v)
+                level_to = wt if level_to is None else max(level_to, wt)
+        except Exception as e:  # tables missing -> treated as "no shape"
+            log.warning("CP1: company shape tables unreadable: %s", e)
+    level_age = (today - level_to).days if level_to else None
+
+    # Settled company load: latest-loaded run per day and zone, whole days only.
+    days: dict = {}
+    async with conn.cursor() as cur:
+        await cur.execute("SELECT MAX(oper_date) FROM portfolio_load_with_losses")
+        last = (await cur.fetchone())[0]
+        if last is None or (today - last).days > LEVEL_MAX_AGE:
+            # Nothing recent to grade against: not a forecast failure, just no data yet.
+            newest = f"newest settled day is {last.isoformat()}" if last else "no settled load loaded"
+            return {
+                "status": "YELLOW",
+                "score": None,
+                "threshold_green": 5.0,
+                "threshold_red": 10.0,
+                "message": f"Waiting for company data: {newest}; nothing newer than {LEVEL_MAX_AGE} days to check the forecast against.",
+                "details": {"days": [], "newest_settled_day": last, "waiting_for_data": True},
+            }
+        if last:
+            await cur.execute(
+                "SELECT oper_date, settlement_zone, settlement_run, interval_ending, mwh, loaded_at "
+                "FROM portfolio_load_with_losses WHERE oper_date > %s",
+                (last - timedelta(days=7),),
+            )
+            runs: dict = {}
+            loaded: dict = {}
+            for d, zone, run, interval, mwh, at in await cur.fetchall():
+                runs.setdefault((d, zone), {}).setdefault(run, {})[interval] = to_float(mwh)
+                loaded[(d, zone, run)] = max(at, loaded.get((d, zone, run), at))
+            for (d, zone), by_run in runs.items():
+                run = max(by_run, key=lambda r: loaded[(d, zone, r)])
+                if len(by_run[run]) >= 96:
+                    days.setdefault(d, {})[zone] = sum(by_run[run].values())
+
+    per_day, errors = [], []
+    if days:
+        async with conn.cursor() as cur:
+            await cur.execute(
+                f"SELECT delivery_date, hour_ending, publish_time, {', '.join(WEATHER_COLS)} "
+                "FROM ercot_lfc_history WHERE delivery_date IN (" + ",".join(["%s"] * len(days)) + ") "
+                "AND publish_date = delivery_date - INTERVAL 1 DAY",
+                tuple(days),
+            )
+            raw = []
+            for row in await cur.fetchall():
+                grouped: dict = {}
+                for col, val in zip(WEATHER_COLS, row[3:]):
+                    lz = weather_to_load(DB_COL_TO_ZONE[col])
+                    if val is not None and lz:
+                        grouped[lz] = grouped.get(lz, 0.0) + to_float(val)
+                raw.append((row[0], row[1], row[2], grouped))
+        picked = pick_publication(raw)
+        for d in sorted(days):
+            lfc_by_he = {he: z for (dd, he), z in picked.items() if dd == d}
+            fc = forecast_day_mwh(lfc_by_he, d, share, level)
+            zones = [z for z in days[d] if z in fc]
+            if not zones:
+                continue
+            actual = sum(days[d][z] for z in zones)
+            forecast = sum(fc[z] for z in zones)
+            if not actual:
+                continue
+            err = abs(forecast - actual) / actual * 100
+            errors.append(err)
+            per_day.append({"date": d.isoformat(), "forecast_mwh": round(forecast, 2),
+                            "settled_mwh": round(actual, 2), "error_pct": round(err, 2)})
+
+    status, message = grade_company_forecast(level_age, has_shape, errors)
     return {
         "status": status,
-        "score": round(avg_deviation, 4),
+        "score": round(statistics.mean(errors), 4) if errors else None,
         "threshold_green": 5.0,
         "threshold_red": 10.0,
-        "message": f"Avg deviation {avg_deviation:.2f}% across {len(deviations)} day(s).",
-        "details": {"days": per_day},
+        "message": message,
+        "details": {"days": per_day, "level_window_to": level_to, "level_age_days": level_age,
+                    "settled_days_found": len(days)},
     }
 
 
@@ -490,7 +536,7 @@ async def checkpoint_4_portfolio_ratio(conn) -> dict:
 
 
 CHECKPOINT_FUNCS = {
-    1: checkpoint_1_mirror_test,
+    1: checkpoint_1_company_forecast,
     2: checkpoint_2_backtest,
     3: checkpoint_3_energy_balance,
     4: checkpoint_4_portfolio_ratio,

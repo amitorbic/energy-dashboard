@@ -145,6 +145,8 @@ def main() -> int:
     ap.add_argument("--vps-env", default=DEFAULT_VPS_ENV)
     ap.add_argument("--log", default=DEFAULT_LOG)
     ap.add_argument("--check", action="store_true", help="check only; change nothing")
+    ap.add_argument("--wait-minutes", type=int, default=180,
+                    help="if the VPN is off, keep checking every minute for this long before giving up")
     a = ap.parse_args()
     log = Log(a.log)
 
@@ -155,6 +157,12 @@ def main() -> int:
     api_env = dotenv_values(os.path.join(API_DIR, ".env"))
     adapter = vps_env.get("VPN_ADAPTER") or "ProtonVPN"
 
+    waited = 0
+    while not vpn_is_up(adapter) and not a.check and waited < a.wait_minutes:
+        if waited == 0:
+            log(f"VPN adapter '{adapter}' is not up - waiting up to {a.wait_minutes} min for it")
+        time.sleep(60)
+        waited += 1
     if not vpn_is_up(adapter):
         log(f"STOPPED: VPN adapter '{adapter}' is not up - nothing was run")
         return 3
