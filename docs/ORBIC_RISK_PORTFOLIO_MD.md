@@ -665,6 +665,29 @@ Source of truth: docs/PORTFOLIO_CONTRACTS.md. Items below were checked against c
 6. ERCOT MIS + SMT integration - automated daily data pull
 ```
 
+### Pilot readiness - open items (added 2026-12-26)
+
+```
+A. Price forecasting (NOT built). Backtest on LZ_NORTH 2019-2021 (Feb-Mar 2021 left out):
+   history-only methods 39-50% off (daily average); matching on ERCOT load forecast
+   (median price of past-365-day hours with load within 6%) about 35% off, steady at
+   30 days ahead (38%). Any price shown must be labelled a rough range, never a
+   point price. Gas prices and weather would help; not loaded.
+B. Shadow settlement (NOT built): compare expected vs charged settlement. Needs A.
+C. Year-ahead company shape: portfolio.py get_forecast_data applies the company's own
+   shape only on ERCOT-forecast days; the year-ahead path still uses the ERCOT-wide
+   shape. Backtest: 8% vs 13% year-ahead error. Owner decision pending.
+D. Company data: the only real settled load is one closed company's history (2014-2021),
+   so CP1 shows "waiting for company data" on live until a pilot company is loaded.
+   The onboarding test (load settled load, build shape + level, check forecast and
+   CP1) passed locally on 2020 data; first real check is the pilot company.
+E. Price-sync timeout: utils/trigger_reference_sync.py gives the company-DB sync 120 s;
+   a bulk price load can time out (data is already saved; run the sync by hand).
+   Shared by other scrapers, so not changed here.
+F. Daily ERCOT pulls run from the owner's PC (ERCOT blocks the VPS) and now wait up to
+   3 hours for the VPN (run_daily_pulls.py --wait-minutes). Still depends on that PC.
+```
+
 ---
 
 ## Migrations
