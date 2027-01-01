@@ -1,26 +1,13 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
+from utils.delivery_hours import BLOCKS, block_hours, load_full_holidays, signed
 from utils.zone_mapping import get_load_zones
 
 LOAD_ZONES = get_load_zones()  # ["HOUSTON", "NORTH", "SOUTH", "WEST"]
 HUB_LOCATIONS = [f"HB_{z}" for z in LOAD_ZONES]
 LOAD_ZONE_LOCATIONS = [f"LZ_{z}" for z in LOAD_ZONES]
 GAS_LOCATION = "HH"  # Henry Hub
-
-# Hours-per-day by block type, mirrors controllers/hedging.py's total_mwh CASE
-BLOCK_HOURS = {
-    "7x24": 24,
-    "7x16": 16,
-    "5x16": 16,
-    "7x8": 8,
-}
-
-
-def _delivery_hours(block_type: str, delivery_start, delivery_end) -> int:
-    days = (delivery_end - delivery_start).days + 1
-    return BLOCK_HOURS.get(block_type, 24) * days
-
 
 async def get_market_price(db: AsyncSession, price_date: str, location: str):
     """Flat (hour_ending=0) price if entered, else the average of hourly prices."""
@@ -53,7 +40,7 @@ async def calculate_mtm(db: AsyncSession, price_date: str):
             """
             SELECT deal_number, delivery_start, delivery_end, block_type,
                    zone, location, volume_mw, price, instrument_type,
-                   hr_value, gas_price
+                   hr_value, gas_price, buy_sell
             FROM hedge_book
             WHERE delivery_end >= :price_date
             ORDER BY deal_number
@@ -63,15 +50,19 @@ async def calculate_mtm(db: AsyncSession, price_date: str):
     )
     rows = [dict(r) for r in deals.mappings()]
 
+    holidays = await load_full_holidays(db)
     processed = 0
     skipped: list[str] = []
     total_mtm = 0.0
 
     for d in rows:
         instrument = d["instrument_type"]
-        volume_mw = float(d["volume_mw"])
+        volume_mw = signed(d["volume_mw"], d["buy_sell"])  # a sale gains when the price falls
         deal_price = float(d["price"]) if d["price"] is not None else 0.0
-        hours = _delivery_hours(d["block_type"], d["delivery_start"], d["delivery_end"])
+        if d["block_type"] not in BLOCKS and instrument in ("FIXED", "HEAT_RATE"):
+            skipped.append(d["deal_number"])  # HOURLY: its hours are not known
+            continue
+        hours = block_hours(d["block_type"], d["delivery_start"], d["delivery_end"], holidays)
 
         market_price = None
         basis = 0.0
@@ -91,7 +82,8 @@ async def calculate_mtm(db: AsyncSession, price_date: str):
                     continue
                 basis = lz_price - hb_price
                 market_price = lz_price
-                mtm_value = (lz_price - (deal_price - basis)) * volume_mw * hours
+                # the deal delivers at the hub: moved to the zone it costs deal price + basis
+                mtm_value = (lz_price - (deal_price + basis)) * volume_mw * hours
             else:
                 market_price = await get_market_price(db, price_date, location)
                 if market_price is None:
@@ -106,7 +98,7 @@ async def calculate_mtm(db: AsyncSession, price_date: str):
             if market_price is None or gas_price_current is None or d["hr_value"] is None:
                 skipped.append(d["deal_number"])
                 continue
-            current_price = float(d["hr_value"]) * gas_price_current / 1000
+            current_price = float(d["hr_value"]) * gas_price_current
             mtm_value = (market_price - current_price) * volume_mw * hours
 
         elif instrument == "GAS_BASIS":

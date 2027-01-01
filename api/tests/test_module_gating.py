@@ -7,11 +7,11 @@ dependencies=[...] in main.py) or per-endpoint (routers/commission.py's
 mixed sales/audit ownership) to enforce TENANT_MODULES entitlements at the
 API boundary -- see docs/ORBIC_PRODUCT_MODULARIZATION_SCOPE.md section 15.
 
-Tests verify the same fail-open rules as the JWT's `modules` claim:
+Tests verify the rules of the JWT's `modules` claim:
   - a token missing the required module is rejected (403)
   - a token carrying the required module is accepted
-  - a legacy token with no `modules` claim at all is always accepted
-    (pre-dates the modules claim, must keep working per docs section 17)
+  - a token with no `modules` claim at all is refused (broker and customer
+    portal logins have none; see tests/test_portal_logins.py)
   - require_any_module accepts if the token has ANY of the listed modules
 
 Run from api/:
@@ -19,7 +19,7 @@ Run from api/:
 """
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 
 from middleware.auth import require_module, require_any_module
@@ -51,11 +51,11 @@ async def test_require_module_denies_unentitled_tenant():
     assert exc_info.value.status_code == 403
 
 
-async def test_require_module_allows_legacy_jwt_without_modules_claim():
-    """A token pre-dating the modules claim has no 'modules' key at all -- must pass."""
+async def test_require_module_denies_jwt_without_modules_claim():
     check = require_module("portfolio")
-    payload = await check(payload=await _payload(_creds(modules=None)))
-    assert payload["user_id"] == 1
+    with pytest.raises(HTTPException) as exc_info:
+        await check(payload={"user_id": 1, "role": "1"})
+    assert exc_info.value.status_code == 403
 
 
 async def test_require_module_denies_empty_modules_list():
@@ -84,10 +84,11 @@ async def test_require_any_module_denies_neither_side():
     assert exc_info.value.status_code == 403
 
 
-async def test_require_any_module_allows_legacy_jwt_without_modules_claim():
+async def test_require_any_module_denies_jwt_without_modules_claim():
     check = require_any_module("sales", "audit")
-    payload = await check(payload=await _payload(_creds(modules=None)))
-    assert payload["user_id"] == 1
+    with pytest.raises(HTTPException) as exc_info:
+        await check(payload={"user_id": 1, "role": "1"})
+    assert exc_info.value.status_code == 403
 
 
 # ── helper: reuse require_auth to turn credentials into a payload, exactly
@@ -95,4 +96,5 @@ async def test_require_any_module_allows_legacy_jwt_without_modules_claim():
 
 async def _payload(creds: HTTPAuthorizationCredentials):
     from middleware.auth import require_auth
-    return await require_auth(credentials=creds)
+    request = Request({"type": "http", "method": "GET", "path": "/api/x", "headers": []})
+    return await require_auth(request, credentials=creds)

@@ -40,7 +40,7 @@ def _ask(path, method="GET", closed=None, monkeypatch=None, role="9", **claims):
     async def reason(_):
         return closed
     monkeypatch.setattr(ta, "closed_reason", reason)
-    token = create_token(1, "t", role, "t@test.com", extra_claims=claims)
+    token = create_token(1, "t", role, "t@test.com", extra_claims={"modules": ["operations"], **claims})
     req = SimpleNamespace(method=method, url=SimpleNamespace(path=path))
     return asyncio.run(ma.require_auth(req, SimpleNamespace(credentials=token)))
 

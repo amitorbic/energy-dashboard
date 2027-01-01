@@ -1,72 +1,61 @@
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import text
 from fastapi import HTTPException
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
-LOCATION_TO_ZONE = {
-    "HB_HOUSTON": "HOUSTON",
-    "HB_NORTH": "NORTH",
-    "HB_SOUTH": "SOUTH",
-    "HB_WEST": "WEST",
-    "LZ_HOUSTON": "HOUSTON",
-    "LZ_NORTH": "NORTH",
-    "LZ_SOUTH": "SOUTH",
-    "LZ_WEST": "WEST",
-}
+from utils.deal_history import read_row, record
+from utils.deal_values import LOCATION_TO_ZONE, blank, clean
+from utils.delivery_hours import block_hours, load_full_holidays, signed
+
+COLUMNS = ("deal_number", "trade_date", "delivery_start", "delivery_end", "block_type", "location", "zone", "volume_mw",
+           "price", "buy_sell", "instrument_type", "hr_value", "gas_price", "sleeve_fee", "counterparty",
+           "source", "notes")
+_NAMES = {"deal_number": "Deal number", "trade_date": "Trade date", "delivery_start": "Delivery start",
+          "delivery_end": "Delivery end", "block_type": "Block type", "location": "Location", "volume_mw": "Volume",
+          "price": "Price", "buy_sell": "Buy/Sell", "instrument_type": "Instrument", "hr_value": "Heat rate",
+          "gas_price": "Gas price", "sleeve_fee": "Sleeve fee", "counterparty": "Counterparty", "source": "Source"}
 
 
-async def add_hedge(data: dict, db: AsyncSession):
+def hedge_values(data: dict) -> dict:
+    """The form's values as the database keeps them, or a 400 that says what is wrong."""
+    data = {"block_type": "7x16", "instrument_type": "FIXED", "source": "BILATERAL", "buy_sell": "Buy",
+            **{k: v for k, v in data.items() if not blank(v)}}
+    values = {"notes": str(data["notes"]) if data.get("notes") else None}
+    for field, name in _NAMES.items():
+        try:
+            values[field] = clean(field, data.get(field))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"{name}: {e}")
+    for field in ("deal_number", "trade_date", "delivery_start", "delivery_end", "volume_mw", "price"):
+        if values[field] is None:
+            raise HTTPException(status_code=400, detail=f"{_NAMES[field]} is required")
+    if values["volume_mw"] <= 0:
+        raise HTTPException(status_code=400, detail="Volume must be greater than 0")
+    if values["price"] <= 0:
+        raise HTTPException(status_code=400, detail="Price must be greater than 0")
+    if values["delivery_end"] < values["delivery_start"]:
+        raise HTTPException(status_code=400, detail="Delivery end is before delivery start")
+    values["zone"] = LOCATION_TO_ZONE.get(values["location"]) or str(data.get("zone") or "").strip().upper()
+    if values["zone"] not in LOCATION_TO_ZONE.values():
+        raise HTTPException(status_code=400, detail="Location is required")
+    return values
 
-    # Check duplicate deal number
 
-    existing = await db.execute(
-        text("SELECT id FROM hedge_book WHERE deal_number = :dn"),
-        {"dn": data["deal_number"]},
-    )
-    if existing.fetchone():
-        raise HTTPException(
-            status_code=400, detail=f"Deal number {data['deal_number']} already exists"
-        )
+async def _number_is_free(db: AsyncSession, deal_number: str, own_id: int = 0) -> None:
+    taken = await db.execute(text("SELECT id FROM hedge_book WHERE deal_number = :dn AND id != :id"),
+                             {"dn": deal_number, "id": own_id})
+    if taken.fetchone():
+        raise HTTPException(status_code=400, detail=f"Deal number {deal_number} already exists")
 
-    await db.execute(
-        text("""
-        INSERT INTO hedge_book (
-            deal_number, trade_date, delivery_start, delivery_end,
-            block_type, location,zone, volume_mw, price,
-            instrument_type, hr_value, gas_price,
-            counterparty, source, notes, entered_by
-        ) VALUES (
-            :deal_number, :trade_date, :delivery_start, :delivery_end,
-            :block_type,:location, :zone, :volume_mw, :price,
-            :instrument_type, :hr_value, :gas_price,
-            :counterparty, :source, :notes, :entered_by
-        )
-    """),
-        {
-            "deal_number": data["deal_number"],
-            "trade_date": data.get("trade_date"),
-            "delivery_start": data["delivery_start"],
-            "delivery_end": data["delivery_end"],
-            "block_type": data.get("block_type", "7x16"),
-            "zone": LOCATION_TO_ZONE.get(
-                data.get("location", ""), data.get("zone", "")
-            ),
-            "location": data.get("location"),
-            "volume_mw": float(data["volume_mw"]),
-            "price": float(data["price"]),
-            "instrument_type": data.get("instrument_type", "FIXED"),
-            "hr_value": float(data["hr_value"]) if data.get("hr_value") else None,
-            "gas_price": float(data["gas_price"]) if data.get("gas_price") else None,
-            "counterparty": data.get("counterparty"),
-            "source": data.get("source", "BILATERAL"),
-            "notes": data.get("notes"),
-            "entered_by": data.get("entered_by"),
-        },
-    )
+
+async def add_hedge(data: dict, who: str, db: AsyncSession):
+    values = hedge_values(data)
+    await _number_is_free(db, values["deal_number"])
+    added = await db.execute(text(
+        f"INSERT INTO hedge_book ({', '.join(COLUMNS)}) VALUES ({', '.join(':' + c for c in COLUMNS)})"), values)
+    new_id = added.lastrowid
+    await record(db, "HEDGE", "ADDED", who, None, await read_row(db, "HEDGE", new_id))
     await db.commit()
-
-    result = await db.execute(text("SELECT LAST_INSERT_ID() as id"))
-    new_id = result.scalar()
-    return {"id": new_id, "status": "created", "deal_number": data["deal_number"]}
+    return {"id": new_id, "status": "created", "deal_number": values["deal_number"]}
 
 
 async def get_hedges(
@@ -91,8 +80,8 @@ async def get_hedges(
         text(f"""
         SELECT
             id, deal_number, trade_date, delivery_start, delivery_end,
-            block_type, location,zone, volume_mw, price, instrument_type,
-            hr_value, gas_price, counterparty, source, notes,
+            block_type, location,zone, volume_mw, price, buy_sell, instrument_type,
+            hr_value, gas_price, sleeve_fee, counterparty, source, notes,
             entered_at,
             CASE
                 WHEN instrument_type = 'HEAT_RATE' AND hr_value IS NOT NULL AND gas_price IS NOT NULL
@@ -121,62 +110,31 @@ async def get_hedge(hedge_id: int, db: AsyncSession):
     return dict(row) if row else None
 
 
-async def update_hedge(hedge_id: int, data: dict, db: AsyncSession):
-    # Check deal number not taken by another record
-    existing = await db.execute(
-        text("SELECT id FROM hedge_book WHERE deal_number = :dn AND id != :id"),
-        {"dn": data["deal_number"], "id": hedge_id},
-    )
-    if existing.fetchone():
-        raise HTTPException(
-            status_code=400, detail=f"Deal number {data['deal_number']} already exists"
-        )
-
-    await db.execute(
-        text("""
-        UPDATE hedge_book SET
-            deal_number     = :deal_number,
-            trade_date      = :trade_date,
-            delivery_start  = :delivery_start,
-            delivery_end    = :delivery_end,
-            block_type      = :block_type,
-            location        = :location,
-            zone            = :zone,
-            volume_mw       = :volume_mw,
-            price           = :price,
-            instrument_type = :instrument_type,
-            hr_value        = :hr_value,
-            gas_price       = :gas_price,
-            counterparty    = :counterparty,
-            source          = :source,
-            notes           = :notes
-        WHERE id = :id
-    """),
-        {
-            "id": hedge_id,
-            "deal_number": data["deal_number"],
-            "trade_date": data.get("trade_date"),
-            "delivery_start": data["delivery_start"],
-            "delivery_end": data["delivery_end"],
-            "block_type": data.get("block_type", "7x16"),
-            "location": data["location"],
-            "zone": data["zone"],
-            "volume_mw": float(data["volume_mw"]),
-            "price": float(data["price"]),
-            "instrument_type": data.get("instrument_type", "FIXED"),
-            "hr_value": float(data["hr_value"]) if data.get("hr_value") else None,
-            "gas_price": float(data["gas_price"]) if data.get("gas_price") else None,
-            "counterparty": data.get("counterparty"),
-            "source": data.get("source", "BILATERAL"),
-            "notes": data.get("notes"),
-        },
-    )
+async def update_hedge(hedge_id: int, data: dict, who: str, db: AsyncSession):
+    before = await read_row(db, "HEDGE", hedge_id)
+    if not before:
+        raise HTTPException(status_code=404, detail="Hedge not found")
+    values = hedge_values({"sleeve_fee": before["sleeve_fee"], **data, "buy_sell": data.get("buy_sell") or before["buy_sell"]})
+    await _number_is_free(db, values["deal_number"], hedge_id)
+    await db.execute(text(f"UPDATE hedge_book SET {', '.join(f'{c} = :{c}' for c in COLUMNS)} WHERE id = :id"),
+                     {**values, "id": hedge_id})
+    await record(db, "HEDGE", "CHANGED", who, before, await read_row(db, "HEDGE", hedge_id))
     await db.commit()
 
 
-async def delete_hedge(hedge_id: int, db: AsyncSession):
+async def delete_hedge(hedge_id: int, who: str, db: AsyncSession):
+    before = await read_row(db, "HEDGE", hedge_id)
+    if not before:
+        raise HTTPException(status_code=404, detail="Hedge not found")
     await db.execute(text("DELETE FROM hedge_book WHERE id = :id"), {"id": hedge_id})
+    await record(db, "HEDGE", "DELETED", who, before, None)
     await db.commit()
+
+
+def total_mwh(deals: list[dict], full_holidays: set) -> float:
+    """MWh of the book over the hours each block really has. Sales take away; HOURLY deals have no known hours."""
+    return sum(signed(d["volume_mw"], d["buy_sell"])
+               * block_hours(d["block_type"], d["delivery_start"], d["delivery_end"], full_holidays) for d in deals)
 
 
 async def get_hedge_summary(zone: str, db: AsyncSession):
@@ -189,16 +147,17 @@ async def get_hedge_summary(zone: str, db: AsyncSession):
         SELECT
             zone,
             block_type,
+            buy_sell,
             instrument_type,
             COUNT(*)                    as deals,
-            SUM(volume_mw)              as total_mw,
+            SUM(IF(buy_sell = 'Sell', -volume_mw, volume_mw))              as total_mw,
             AVG(price)                  as avg_price,
             MIN(delivery_start)         as earliest_delivery,
             MAX(delivery_end)           as latest_delivery
         FROM hedge_book
         WHERE 1=1 {zone_filter}
-        GROUP BY zone, block_type, instrument_type
-        ORDER BY zone, block_type
+        GROUP BY zone, block_type, buy_sell, instrument_type
+        ORDER BY zone, block_type, buy_sell
     """),
         params,
     )
@@ -210,12 +169,13 @@ async def get_hedge_summary(zone: str, db: AsyncSession):
             DATE_FORMAT(delivery_start, '%Y-%m') as month,
             zone,
             block_type,
-            SUM(volume_mw)              as total_mw,
+            buy_sell,
+            SUM(IF(buy_sell = 'Sell', -volume_mw, volume_mw))              as total_mw,
             AVG(price)                  as avg_price,
             COUNT(*)                    as deals
         FROM hedge_book
         WHERE 1=1 {zone_filter}
-        GROUP BY DATE_FORMAT(delivery_start, '%Y-%m'), zone, block_type
+        GROUP BY DATE_FORMAT(delivery_start, '%Y-%m'), zone, block_type, buy_sell
         ORDER BY month, zone
     """),
         params,
@@ -226,19 +186,8 @@ async def get_hedge_summary(zone: str, db: AsyncSession):
         text(f"""
         SELECT
             COUNT(*)                    as total_deals,
-            SUM(volume_mw)              as total_mw,
-            SUM(
-                volume_mw *
-                CASE block_type
-                    WHEN '7x24' THEN 24
-                    WHEN '7x16' THEN 16
-                    WHEN '5x16' THEN 16
-                    WHEN '7x8'  THEN 8
-                    ELSE 24
-                END *
-                (DATEDIFF(delivery_end, delivery_start) + 1)
-            )                           as total_mwh,
-            AVG(price)                  as avg_portfolio_price,
+            SUM(IF(buy_sell = 'Sell', -volume_mw, volume_mw))              as total_mw,
+            AVG(CASE WHEN buy_sell = 'Buy' THEN price END) as avg_portfolio_price,
             MIN(delivery_start)         as earliest_delivery,
             MAX(delivery_end)           as latest_delivery,
             COUNT(DISTINCT zone)        as zones_hedged,
@@ -250,9 +199,14 @@ async def get_hedge_summary(zone: str, db: AsyncSession):
     )
 
     stats_row = stats.mappings().fetchone()
+    deals = await db.execute(
+        text(f"SELECT volume_mw, buy_sell, block_type, delivery_start, delivery_end FROM hedge_book WHERE 1=1 {zone_filter}"),
+        params,
+    )
+    mwh = total_mwh([dict(r) for r in deals.mappings()], await load_full_holidays(db))
 
     return {
-        "stats": dict(stats_row) if stats_row else {},
+        "stats": {**(dict(stats_row) if stats_row else {}), "total_mwh": mwh},
         "by_zone": [dict(r) for r in by_zone.mappings()],
         "monthly": [dict(r) for r in monthly.mappings()],
     }

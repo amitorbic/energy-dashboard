@@ -1,9 +1,9 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from middleware.auth import require_auth
+from middleware.auth import portal_api, require_auth
 from utils.consumer_database import get_consumer_db
 from utils.jwt_util import create_token
 from controllers.consumer import (
@@ -20,6 +20,13 @@ from controllers.consumer import (
 )
 
 router = APIRouter(prefix="/consumer", tags=["consumer"])
+
+
+async def require_portal_admin(payload: dict = Depends(require_auth)) -> dict:
+    """Only an admin of this portal (role 1 in its own users table), not a customer or a staff login."""
+    if str(payload.get("role")) != "1" or portal_api(payload) != "/api/consumer/":
+        raise HTTPException(status_code=403, detail="Admin only")
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +113,7 @@ async def consumer_me(payload: dict = Depends(require_auth)):
 @router.get("/admin/users")
 async def admin_list_users(
     db: AsyncSession = Depends(get_consumer_db),
-    payload: dict = Depends(require_auth),
+    payload: dict = Depends(require_portal_admin),
 ):
     return await list_users(db)
 
@@ -115,7 +122,7 @@ async def admin_list_users(
 async def admin_create_user(
     data: CreateUserRequest,
     db: AsyncSession = Depends(get_consumer_db),
-    payload: dict = Depends(require_auth),
+    payload: dict = Depends(require_portal_admin),
 ):
     return await create_user(db, data.name, data.password, data.email)
 
@@ -125,7 +132,7 @@ async def admin_update_user(
     uid: int,
     data: UpdateUserRequest,
     db: AsyncSession = Depends(get_consumer_db),
-    payload: dict = Depends(require_auth),
+    payload: dict = Depends(require_portal_admin),
 ):
     await update_user(db, uid, data.name, data.password, data.email)
     return {"success": True}
@@ -135,7 +142,7 @@ async def admin_update_user(
 async def admin_toggle_status(
     uid: int,
     db: AsyncSession = Depends(get_consumer_db),
-    payload: dict = Depends(require_auth),
+    payload: dict = Depends(require_portal_admin),
 ):
     new_status = await toggle_user_status(db, uid)
     return {"success": True, "status": new_status}
@@ -150,7 +157,7 @@ async def admin_upload(
     uid: int = Form(...),
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_consumer_db),
-    payload: dict = Depends(require_auth),
+    payload: dict = Depends(require_portal_admin),
 ):
     count = await upload_meters_excel(db, uid, file)
     return {"success": True, "inserted": count}
@@ -163,7 +170,7 @@ async def admin_upload(
 @router.get("/admin/logs")
 async def admin_logs(
     db: AsyncSession = Depends(get_consumer_db),
-    payload: dict = Depends(require_auth),
+    payload: dict = Depends(require_portal_admin),
 ):
     return await get_all_logs(db)
 

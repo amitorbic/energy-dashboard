@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useRouter } from "next/router";
 import Layout from "../../components/Layout";
 import ColumnMapper, { ImportResult } from "../../components/ColumnMapper";
+import { money } from "../../components/PaymentParts";
 
 export default function PaymentUploadPage() {
   const router = useRouter();
@@ -45,19 +46,27 @@ export default function PaymentUploadPage() {
                   ? "Import complete"
                   : "Import complete with errors"}
               </p>
+              <p className="text-sm" style={{ color: "var(--ct-text-secondary)" }}>
+                These payments are on the waiting list. They reach a customer&apos;s account when someone posts them.
+              </p>
             </div>
           </div>
 
           <div className="grid grid-cols-3 gap-3">
             {[
               {
-                label: "Processed",
-                value: result.processed ?? 0,
+                label: "Waiting to be posted",
+                value: fmt(result.processed ?? 0),
                 color: "var(--success-light)",
               },
               {
+                label: "Total",
+                value: money(result.total ?? 0),
+                color: "var(--ct-text-primary)",
+              },
+              {
                 label: "Errors",
-                value: result.errors.length,
+                value: fmt(result.errors.length),
                 color:
                   result.errors.length > 0 ? "var(--danger-light)" : "var(--ct-text-muted)",
               },
@@ -69,7 +78,7 @@ export default function PaymentUploadPage() {
               >
                 <p className="text-xs mb-1" style={{ color: "var(--ct-text-muted)" }}>{s.label}</p>
                 <p className="text-2xl font-semibold" style={{ color: s.color }}>
-                  {fmt(s.value)}
+                  {s.value}
                 </p>
               </div>
             ))}
@@ -96,11 +105,11 @@ export default function PaymentUploadPage() {
 
           <div className="flex gap-3">
             <button
-              onClick={() => router.push("/payments")}
+              onClick={() => router.push("/payments/waiting")}
               className="px-5 py-2 text-sm rounded-[var(--r-sm)] font-medium transition-colors"
               style={{ background: "var(--accent-light)", color: "var(--accent-light-on-solid)" }}
             >
-              View payments
+              Go to waiting list
             </button>
             <button
               onClick={() => setResult(null)}

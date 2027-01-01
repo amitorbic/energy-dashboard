@@ -49,6 +49,25 @@ def test_unpaid_leaves_out_late_fees_and_counts_payments_since():
     assert LF.due_date_for(date(2026, 1, 31), 16) == date(2026, 2, 16)
 
 
+def test_waived_late_fee_does_not_lower_the_base():
+    def base(*rows, due):
+        return LF.unpaid_amount([row(2, "invoice", 50, billed=10), *rows], 2, due, date(2026, 2, 20))
+
+    def waiver(id, amount, fee, billed=None, status="posted"):
+        return {**row(id, "adjustment", amount, billed=billed, status=status), "corrects_entry_id": fee}
+
+    fee = row(1, "late_fee", 3, billed=10)
+    assert base(fee, due="53.00") == D("50.00")
+    assert base(fee, waiver(3, -3, 1, billed=10), due="50.00") == D("50.00")      # both on the bill
+    assert base(fee, waiver(3, -2, 1, billed=10), due="51.00") == D("50.00")      # part of it
+    assert base(fee, waiver(3, -3, 1), due="53.00") == D("50.00")                 # waived since the bill
+    assert base(row(1, "late_fee", 3), waiver(3, -3, 1), due="50.00") == D("50.00")
+    assert base(fee, waiver(3, -3, 1, status="pending"), due="53.00") == D("50.00")
+    # a waiver that was itself corrected, and a credit that corrects something else
+    assert base(fee, waiver(3, -3, 1, billed=10), waiver(4, 3, 3, billed=10), due="53.00") == D("50.00")
+    assert base(fee, row(5, "adjustment", 9, billed=10), waiver(6, -9, 5), due="62.00") == D("50.00")
+
+
 # ── database ─────────────────────────────────────────────────────────────────
 
 @pytest.fixture

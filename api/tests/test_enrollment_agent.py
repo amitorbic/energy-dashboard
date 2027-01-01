@@ -1,16 +1,18 @@
 """The enrollment agent: today's list, batches ready for a yes, rejects, answers,
 email drafts and the rulebook. The AI is faked; nothing leaves the machine."""
+import os
 from datetime import timedelta
 
 import pytest
 from fastapi import HTTPException
 
-from controllers import enrollment_agent as A
-from controllers import enrollment_agent_rules as B
-from controllers import enrollment_core as C
-from routers import enrollment_agent as AR
-from routers import enrollment_engine as R
-from tests.test_enrollment_core import E, TODAY, USER, env, us  # noqa: F401
+os.environ.setdefault("OPENAI_API_KEY", "not-used-in-tests")      # the voice files want one to load
+from controllers import enrollment_agent as A  # noqa: E402
+from controllers import enrollment_agent_rules as B  # noqa: E402
+from controllers import enrollment_core as C  # noqa: E402
+from routers import enrollment_agent as AR  # noqa: E402
+from routers import enrollment_engine as R  # noqa: E402
+from tests.test_enrollment_core import E, TODAY, USER, env, us  # noqa: E402,F401
 
 BOSS = {**USER, "role": 1}
 
@@ -191,9 +193,10 @@ def test_not_signed_warns_and_blocks_nothing(env, ai):
 
 
 def test_general_questions(env, ai):
-    ai.form = {"known": True, "answer": "It is an internal batch.", "topics": ["renewal"], "rules": [99]}
+    # the AI only picks the topic: words of its own are never shown
+    ai.form = {"known": True, "answer": "Made up", "topics": ["renewal", "nonsense"], "rules": [99]}
     a = ask(env, "Does a renewal go to ERCOT?")
-    assert a["answer"] == "It is an internal batch." and a["sources"] == [A.TOPICS["renewal"][0]]
+    assert a["answer"] == A.TOPICS["renewal"][2] and a["sources"] == [A.TOPICS["renewal"][0]]
     # an answer that points to nothing, or a failing AI, falls back to the code's own
     ai.form = {"known": True, "answer": "Made up", "topics": [], "rules": [99]}
     assert ask(env, "Does a renewal go to ERCOT?")["by"] == "code"
@@ -213,8 +216,8 @@ def test_cloud_ai_gets_questions_only_after_a_rule(env, ai):
     assert "leaves your server" in r["understood"]
     env.run(AR.approve_rule(r["id"], env.db, BOSS))
     ai.calls.clear()
-    ai.form = {"known": True, "answer": "No.", "topics": ["renewal"], "rules": []}
-    assert ask(env, "Does a renewal go to ERCOT?")["answer"] == "No." and len(ai.calls) == 1
+    ai.form = {"known": True, "topics": ["renewal"], "rules": []}
+    assert ask(env, "Does a renewal go to ERCOT?")["by"] != "code" and len(ai.calls) == 1
 
 
 def test_rulebook(env, ai):

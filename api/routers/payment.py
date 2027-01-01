@@ -5,16 +5,22 @@
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_, desc
-from typing import Optional, List
+from sqlalchemy import select, func, and_, desc, or_, true
+from typing import List, Literal, Optional
 from datetime import date, datetime
 import pandas as pd
 import io
 
+from middleware.auth import require_admin, require_auth
 from utils.database import get_db
 from models.payment import Payment, PaymentImport, PaymentPlanInstallment
 from models.payment import PaymentStatus, PaymentSource, ImportFileType, ImportStatus
 from schemas.payment import (
+    AdjustmentAdd,
+    AdjustmentBody,
+    AdjustmentTypeBody,
+    LateFeeWaive,
+    TransferAdd,
     PaymentCreate,
     PaymentResponse,
     PaymentBounceUpdate,
@@ -24,14 +30,18 @@ from schemas.payment import (
     ImportPreviewRow,
     ImportCommitResponse,
     ImportSummaryResponse,
+    HistoryAssign,
+    ReasonBody,
+    WaitingEdit,
+    WaitingPost,
     AccountBalanceSummary,
     PaymentPlanCalculateResponse,
     DailyPaymentSummary,
 )
+from controllers import adjustments, payment_files, payments_daily, payments_split, payments_waiting as waiting
+from controllers.account_ledger import LedgerError
 from controllers.collections import resolve_account
 from controllers.payment import (
-    post_payment,
-    mark_bounced,
     process_import,
     parse_payment_sheet_rows,
 )
@@ -40,32 +50,282 @@ from models.collections import CollectionsAccount, CollectionsPaymentPlan
 router = APIRouter(prefix="/api/payments", tags=["payments"])
 
 
+def _actor(user: dict) -> str:
+    return str(user.get("username") or user.get("email") or user.get("user_id") or "unknown")
+
+
+def _real_reason(body: ReasonBody) -> str:
+    """Same rule as unposting a bill."""
+    from routers.admin_billing import _PLACEHOLDER_REASONS
+
+    reason = body.reason.strip()
+    if len(reason) < 10 or reason.lower().strip(".") in _PLACEHOLDER_REASONS:
+        raise HTTPException(
+            status_code=422,
+            detail="A specific reason (at least 10 characters, not a placeholder) is required.",
+        )
+    return reason
+
+
+async def _or_409(db: AsyncSession, work):
+    """A refused change is told to the person as it is; nothing is saved."""
+    try:
+        return await work
+    except (ValueError, LedgerError) as e:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=str(e))
+
+
 # =============================================================================
 # MANUAL PAYMENT ENTRY
 # =============================================================================
 
 
-@router.post("/", response_model=PaymentResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/", status_code=status.HTTP_201_CREATED)
 async def create_payment(
     payload: PaymentCreate,
+    user: dict = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    payment = await post_payment(
-        db=db,
-        esiid=payload.esiid,
-        amount=float(payload.amount),
+    """Goes to the waiting list; it is on the account only once it is posted."""
+    waiting_id = await waiting.add_waiting(
+        db,
+        _actor(user),
+        source=PaymentSource.MANUAL.value,
+        customer_id=payload.account_number,
+        esi_id=payload.esiid,
+        amount=payload.amount,
         payment_date=payload.payment_date,
         received_date=payload.received_date,
         method=payload.method.value,
-        source=PaymentSource.MANUAL,
-        entered_by="system",
-        applied_to=payload.applied_to,
-        applied_to_etf=float(payload.applied_to_etf or 0),
         reference_number=payload.reference_number,
-        account_number=payload.account_number,
+        applied_to=payload.applied_to.value,
+        applied_to_etf=payload.applied_to_etf or 0,
         notes=payload.notes,
     )
-    return payment
+    await db.commit()
+    return {"waiting_id": waiting_id, "status": "waiting"}
+
+
+# =============================================================================
+# WAITING LIST
+# These fixed paths stay above /{payment_id}.
+# =============================================================================
+
+
+@router.get("/waiting")
+async def list_waiting(
+    show: str = Query("all", pattern="^(all|ready|check|removed)$"),
+    search: Optional[str] = Query(None),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    db: AsyncSession = Depends(get_db),
+):
+    return await waiting.list_waiting(db, show, search, offset, limit)
+
+
+@router.get("/waiting/last-run")
+async def last_daily_run(db: AsyncSession = Depends(get_db)):
+    """The latest run of daily posting, or null when it has never run."""
+    return await payments_daily.last_run(db)
+
+
+@router.post("/waiting/post")
+async def post_waiting(
+    payload: WaitingPost,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    return await waiting.post_many(db, [i.model_dump() for i in payload.items], _actor(user),
+                                   admin=str(user.get("role")) in ("1", "admin"))
+
+
+@router.patch("/waiting/{waiting_id}")
+async def edit_waiting(
+    waiting_id: int,
+    payload: WaitingEdit,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    changes = payload.model_dump(exclude_unset=True, exclude={"reason"})
+    if changes.get("method"):
+        changes["method"] = changes["method"].value
+    await _or_409(db, waiting.edit_waiting(db, waiting_id, changes, _actor(user), payload.reason))
+    return {"ok": True}
+
+
+@router.post("/waiting/{waiting_id}/not-duplicate")
+async def clear_duplicate(
+    waiting_id: int,
+    payload: ReasonBody,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    await _or_409(db, waiting.not_duplicate(db, waiting_id, _real_reason(payload), _actor(user)))
+    return {"ok": True}
+
+
+@router.post("/waiting/{waiting_id}/remove")
+async def remove_waiting(
+    waiting_id: int,
+    payload: ReasonBody,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    await _or_409(db, waiting.remove(db, waiting_id, _real_reason(payload), _actor(user)))
+    return {"ok": True}
+
+
+@router.get("/history")
+async def payment_history(
+    waiting_id: Optional[int] = Query(None),
+    payment_id: Optional[int] = Query(None),
+    ledger_entry_id: Optional[int] = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    if ledger_entry_id is not None:
+        return {"results": await adjustments.history(db, ledger_entry_id)}
+    if waiting_id is None and payment_id is None:
+        raise HTTPException(status_code=422, detail="Give waiting_id, payment_id or ledger_entry_id")
+    return {"results": await waiting.history(db, waiting_id=waiting_id, payment_id=payment_id)}
+
+
+# =============================================================================
+# ADJUSTMENTS: staff enter, an admin posts
+# =============================================================================
+
+
+@router.get("/adjustments")
+async def list_adjustments(
+    status: Literal["pending", "posted"] = Query("pending"),
+    search: Optional[str] = Query(None),
+    limit: int = Query(200, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    return await adjustments.list_entries(db, status, search, limit, offset)
+
+
+@router.post("/adjustments")
+async def add_adjustment(body: AdjustmentAdd, user: dict = Depends(require_auth), db: AsyncSession = Depends(get_db)):
+    return {"id": await _or_409(db, adjustments.add(
+        db, _actor(user), customer_id=body.customer_id, direction=body.direction, amount=body.amount,
+        tax_amount=body.tax_amount, type_id=body.type_id, entry_date=body.entry_date,
+        cancel_rebill_id=body.cancel_rebill_id, reason=_real_reason(body)))}
+
+
+@router.post("/adjustments/transfer")
+async def add_transfer(body: TransferAdd, user: dict = Depends(require_auth), db: AsyncSession = Depends(get_db)):
+    return await _or_409(db, adjustments.add_transfer(
+        db, _actor(user), from_customer_id=body.from_customer_id, to_customer_id=body.to_customer_id,
+        amount=body.amount, entry_date=body.entry_date, reason=_real_reason(body)))
+
+
+@router.get("/adjustments/homes")
+async def adjustment_homes(q: str = Query(...), user: dict = Depends(require_auth),
+                           db: AsyncSession = Depends(get_db)):
+    """The customers a customer ID or ESI ID points at; a person chooses when there are several."""
+    return {"results": await adjustments.find_homes(db, q)}
+
+
+@router.get("/adjustments/late-fees")
+async def customer_late_fees(customer_id: str = Query(...), user: dict = Depends(require_auth),
+                             db: AsyncSession = Depends(get_db)):
+    return {"results": await _or_409(db, adjustments.late_fees(db, customer_id))}
+
+
+@router.post("/adjustments/waive-late-fee")
+async def waive_late_fee(body: LateFeeWaive, user: dict = Depends(require_auth), db: AsyncSession = Depends(get_db)):
+    return {"id": await _or_409(db, adjustments.waive_late_fee(
+        db, _actor(user), fee_entry_id=body.fee_entry_id, amount=body.amount, reason=_real_reason(body)))}
+
+
+@router.post("/adjustments/from-cancel-rebill")
+async def adjustments_from_cancel_rebill(user: dict = Depends(require_auth), db: AsyncSession = Depends(get_db)):
+    """Makes the pending adjustments that are certain; returns the items that need a person."""
+    return await adjustments.bring_in_rebills(db)
+
+
+@router.post("/adjustments/from-cancel-rebill/{item_id}/close")
+async def close_cancel_rebill_item(item_id: int, body: ReasonBody, admin: dict = Depends(require_admin),
+                                   db: AsyncSession = Depends(get_db)):
+    """No adjustment is needed for this item."""
+    await _or_409(db, adjustments.close_rebill(db, item_id, _real_reason(body), _actor(admin)))
+    return {"closed": item_id}
+
+
+@router.get("/adjustments/types")
+async def adjustment_types(user: dict = Depends(require_auth), db: AsyncSession = Depends(get_db)):
+    return {"results": await adjustments.list_types(db)}
+
+
+@router.post("/adjustments/types")
+async def add_adjustment_type(body: AdjustmentTypeBody, admin: dict = Depends(require_admin),
+                              db: AsyncSession = Depends(get_db)):
+    return {"id": await _or_409(db, adjustments.save_type(db, _actor(admin), **body.model_dump()))}
+
+
+@router.put("/adjustments/types/{type_id}")
+async def change_adjustment_type(type_id: int, body: AdjustmentTypeBody, admin: dict = Depends(require_admin),
+                                 db: AsyncSession = Depends(get_db)):
+    return {"id": await _or_409(db, adjustments.save_type(db, _actor(admin), type_id=type_id, **body.model_dump()))}
+
+
+@router.patch("/adjustments/{entry_id}")
+async def edit_adjustment(entry_id: int, body: AdjustmentBody, user: dict = Depends(require_auth),
+                          db: AsyncSession = Depends(get_db)):
+    await _or_409(db, adjustments.edit(
+        db, entry_id, _actor(user), direction=body.direction, amount=body.amount, tax_amount=body.tax_amount,
+        type_id=body.type_id, entry_date=body.entry_date, reason=_real_reason(body)))
+    return {"ok": True}
+
+
+@router.post("/adjustments/{entry_id}/void")
+async def void_adjustment(entry_id: int, body: ReasonBody, user: dict = Depends(require_auth),
+                          db: AsyncSession = Depends(get_db)):
+    return {"entry_ids": await _or_409(db, adjustments.void(db, entry_id, _real_reason(body), _actor(user)))}
+
+
+@router.post("/adjustments/{entry_id}/post")
+async def post_adjustment(entry_id: int, admin: dict = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    return {"entry_ids": await _or_409(db, adjustments.post(db, entry_id, _actor(admin)))}
+
+
+@router.post("/adjustments/{entry_id}/unpost")
+async def unpost_adjustment(entry_id: int, body: ReasonBody, admin: dict = Depends(require_admin),
+                            db: AsyncSession = Depends(get_db)):
+    return {"entry_ids": await _or_409(db, adjustments.unpost(db, entry_id, _real_reason(body), _actor(admin)))}
+
+
+@router.post("/adjustments/{entry_id}/correct")
+async def correct_adjustment(entry_id: int, body: ReasonBody, admin: dict = Depends(require_admin),
+                             db: AsyncSession = Depends(get_db)):
+    return {"entry_ids": await _or_409(db, adjustments.correct(db, entry_id, _real_reason(body), _actor(admin)))}
+
+
+# =============================================================================
+# OLD HISTORY OF A NEW REP: for viewing, never on an account. Loaded in imports.py
+# =============================================================================
+
+
+@router.get("/old-history")
+async def old_history(customer_id: str = Query(..., min_length=1), limit: int = Query(200, ge=1, le=500),
+                      offset: int = Query(0, ge=0), user: dict = Depends(require_auth),
+                      db: AsyncSession = Depends(get_db)):
+    return await payment_files.customer_history(db, customer_id, limit, offset)
+
+
+@router.get("/old-history/waiting")
+async def old_history_waiting(user: dict = Depends(require_auth), db: AsyncSession = Depends(get_db)):
+    """Old customers we don't have, and the files loaded so far."""
+    return {"results": await payment_files.history_waiting(db), "files": await payment_files.loaded_history_files(db)}
+
+
+@router.post("/old-history/assign")
+async def assign_old_history(body: HistoryAssign, user: dict = Depends(require_auth), db: AsyncSession = Depends(get_db)):
+    return {"rows": await _or_409(db, payment_files.assign_history(
+        db, _actor(user), customer_id=body.customer_id, old_customer_id=body.old_customer_id, row_id=body.row_id))}
 
 
 # =============================================================================
@@ -73,6 +333,9 @@ async def create_payment(
 # =============================================================================
 
 
+# Both addresses: the page asks without the slash, and a redirect to the other
+# one can lose the sign-in on the way.
+@router.get("", response_model=PaymentListResponse, include_in_schema=False)
 @router.get("/", response_model=PaymentListResponse)
 async def list_payments(
     page: int = Query(1, ge=1),
@@ -91,11 +354,15 @@ async def list_payments(
 ):
     filters = []
     if esiid:
-        filters.append(Payment.esiid == esiid)
+        masters = await payments_split.master_ids(db, esi_id=esiid)
+        filters.append(or_(Payment.esiid == esiid, Payment.id.in_(payments_split.paid_to(masters))))
     if account_number:
-        filters.append(Payment.account_number == account_number)
+        filters.append(or_(Payment.account_number == account_number,
+                           Payment.id.in_(payments_split.paid_to([account_number]))))
     if customer_name:
-        filters.append(Payment.customer_name.ilike(f"%{customer_name}%"))
+        masters = await payments_split.master_ids(db, name=customer_name)
+        filters.append(or_(Payment.customer_name.ilike(f"%{customer_name}%"),
+                           Payment.id.in_(payments_split.paid_to(masters))))
     if status_filter:
         filters.append(Payment.status == status_filter)
     if source:
@@ -111,7 +378,7 @@ async def list_payments(
     if etf_flag_only:
         filters.append(Payment.triggered_etf_flag == True)
 
-    where = and_(*filters) if filters else True
+    where = payments_split.list_once(and_(true(), *filters))
 
     count_q = select(func.count(Payment.id)).where(where)
     total = (await db.execute(count_q)).scalar() or 0
@@ -125,11 +392,13 @@ async def list_payments(
     )
     rows = (await db.execute(rows_q)).scalars().all()
 
+    whole = await payments_split.shown(db, [r.id for r in rows])
+
     return PaymentListResponse(
         total=total,
         page=page,
         page_size=page_size,
-        results=[PaymentLedgerRow.model_validate(r) for r in rows],
+        results=[PaymentLedgerRow.model_validate(r).model_copy(update=whole.get(r.id)) for r in rows],
     )
 
 
@@ -159,16 +428,37 @@ async def get_payment(
 async def bounce_payment(
     payment_id: int,
     payload: PaymentBounceUpdate,
+    user: dict = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    payment = await mark_bounced(
-        db=db,
-        payment_id=payment_id,
-        bounce_reason=payload.bounce_reason,
-        noted_by="system",
-        notes=payload.notes,
-    )
-    return payment
+    return await _or_409(db, waiting.bounce(db, payment_id, payload.bounce_reason, _actor(user), payload.notes))
+
+
+# =============================================================================
+# UNPOST / REVERSE (admin, one at a time)
+# =============================================================================
+
+
+@router.post("/{payment_id}/unpost")
+async def unpost_payment(
+    payment_id: int,
+    payload: ReasonBody,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    waiting_id = await _or_409(db, waiting.unpost(db, payment_id, _real_reason(payload), _actor(admin)))
+    return {"waiting_id": waiting_id, "status": "waiting"}
+
+
+@router.post("/{payment_id}/reverse")
+async def reverse_payment(
+    payment_id: int,
+    payload: ReasonBody,
+    admin: dict = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    entry_no = await _or_409(db, waiting.reverse(db, payment_id, _real_reason(payload), _actor(admin)))
+    return {"correcting_entry": entry_no, "status": "REVERSED"}
 
 
 # =============================================================================
@@ -252,6 +542,7 @@ async def get_account_balance(
 async def upload_payment_sheet(
     file: UploadFile = File(...),
     file_type: ImportFileType = Query(ImportFileType.PAYMENT_SHEET),
+    user: dict = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
     if not file.filename.endswith((".xlsx", ".xls", ".csv")):
@@ -274,7 +565,7 @@ async def upload_payment_sheet(
         filename=file.filename,
         file_type=file_type,
         file_size_bytes=len(content),
-        uploaded_by="system",
+        uploaded_by=_actor(user),
         status=ImportStatus.PENDING,
         total_rows=len(raw_rows),
         rows_errored=len(error_rows),
@@ -397,6 +688,7 @@ async def upload_payment_sheet(
 @router.post("/import/{import_id}/commit", response_model=ImportCommitResponse)
 async def commit_import(
     import_id: int,
+    user: dict = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
@@ -442,7 +734,7 @@ async def commit_import(
         db=db,
         import_id=import_id,
         rows=service_rows,
-        uploaded_by="system",
+        uploaded_by=_actor(user),
         source=source,
     )
 
@@ -574,8 +866,15 @@ async def get_daily_summary(
     db: AsyncSession = Depends(get_db),
 ):
     today = date.today()
-    result = await db.execute(select(Payment).where(Payment.received_date == today))
+    # A reversed payment was entered by mistake, so it was never received.
+    result = await db.execute(
+        select(Payment).where(
+            Payment.received_date == today,
+            Payment.status != PaymentStatus.REVERSED,
+        )
+    )
     payments = result.scalars().all()
+    later = set((await db.execute(payments_split.later_shares())).scalars().all())   # a split is one payment
 
     by_method: dict = {}
     by_source: dict = {}
@@ -590,11 +889,11 @@ async def get_daily_summary(
     return DailyPaymentSummary(
         date=today,
         total_received=sum(p.amount for p in payments if not p.is_bounced),
-        payment_count=len(payments),
+        payment_count=sum(1 for p in payments if p.id not in later),
         by_method=by_method,
         by_source=by_source,
         etf_flags_triggered=sum(1 for p in payments if p.triggered_etf_flag),
-        bounced_count=sum(1 for p in payments if p.is_bounced),
+        bounced_count=sum(1 for p in payments if p.is_bounced and p.id not in later),
         bounced_amount=bounced_amount,
         accounts_resolved=sum(1 for p in payments if p.balance_after == 0),
     )

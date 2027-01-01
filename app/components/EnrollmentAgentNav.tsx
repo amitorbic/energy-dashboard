@@ -8,6 +8,8 @@ const LINKS = [
   { label: "Existing Customers", href: "/enrollment/existing" },
   { label: "Master Accounts", href: "/enrollment/masters" },
   { label: "Agent", href: "/enrollment/agent" },
+  { label: "Agent Calls", href: "/enrollment/agent-calls" },
+  { label: "Outside System", href: "/enrollment/outside" },
   { label: "Agent Rulebook", href: "/enrollment/agent-rules" },
 ];
 

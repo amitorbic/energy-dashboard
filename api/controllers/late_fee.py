@@ -95,15 +95,20 @@ def due_date_for(invoice_date: date, due_days: int) -> date:
 
 def unpaid_amount(rows: list, invoice_row_id: int, amount_due, today: date) -> Decimal:
     """Pure math. rows: the account's ledger rows; invoice_row_id: the bill's
-    own 'invoice' row. Late fees are left out of the base."""
+    own 'invoice' row. Late fees are left out of the base, and so are the
+    entries that waive or correct one: they belong to the fee."""
     base = ledger.money(amount_due)
+    of_fees = {r["id"] for r in rows if r["entry_type"] == "late_fee"}
+    for r in sorted((r for r in rows if r.get("corrects_entry_id")), key=lambda r: r["id"]):
+        if r["corrects_entry_id"] in of_fees:
+            of_fees.add(r["id"])
     for r in rows:
         if r.get("status") != "posted":
             continue
         t = r["entry_type"]
-        if t == "late_fee":
+        if t == "late_fee" or r.get("id") in of_fees:
             if r.get("billed_invoice_id") is not None:
-                base -= ledger.row_total(r)          # a late fee inside the bill
+                base -= ledger.row_total(r)          # a late fee (or its credit) inside the bill
             continue
         if r.get("billed_invoice_id") is not None or t in ledger.NOT_PICKED_UP:
             continue

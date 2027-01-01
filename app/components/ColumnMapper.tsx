@@ -52,6 +52,8 @@ export interface ImportResult {
   created?: number;
   updated?: number;
   processed?: number;
+  total?: number;
+  left_out?: number;
   skipped?: number;
   as_of?: string;
   history_only?: boolean;
@@ -59,8 +61,20 @@ export interface ImportResult {
   errors: Array<{ row: number; esiid: string; error: string }>;
 }
 
+// Payment files only: what the file holds, shown before anything is loaded.
+interface FileCheck {
+  rows: number;
+  total: number;
+  notes: string[];
+  names: Array<{ name: string; rows: number; total: number }>;
+  refused: string | null;
+}
+
+const usd = (n: number) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(n);
+
 interface Props {
-  fileType: string; // AR_SHEET | PAYMENT_SHEET | BILLING_SHEET
+  fileType: string; // AR_SHEET | PAYMENT_SHEET | BILLING_SHEET | HISTORY_SHEET
   onComplete: (result: ImportResult) => void; // called when import finishes
   onCancel?: () => void;
 }
@@ -80,6 +94,9 @@ export default function ColumnMapper({
   const [saveMapping, setSaveMapping] = useState(true);
   const [asOf, setAsOf] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [check, setCheck] = useState<FileCheck | null>(null);
+  const [checking, setChecking] = useState(false);
+  const checksFirst = fileType === "PAYMENT_SHEET" || fileType === "HISTORY_SHEET";
 
   // ── Upload + detect ────────────────────────────────────────────────────
   const onDrop = useCallback(
@@ -125,6 +142,27 @@ export default function ColumnMapper({
     maxFiles: 1,
     disabled: uploading,
   });
+
+  // ── Check (payment files) ──────────────────────────────────────────────
+  const handleCheck = async () => {
+    if (!detected) return;
+    setChecking(true);
+    setError(null);
+    try {
+      const res = await api.post("/imports/check", {
+        file_key: detected.file_key,
+        file_type: fileType,
+        filename: detected.filename,
+        mapping,
+      });
+      setCheck(res.data);
+    } catch (e: unknown) {
+      const detail = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setError(detail || (e instanceof Error ? e.message : "Check failed"));
+    } finally {
+      setChecking(false);
+    }
+  };
 
   // ── Commit ─────────────────────────────────────────────────────────────
   const handleCommit = async () => {
@@ -248,11 +286,17 @@ export default function ColumnMapper({
               <p className="text-xs text-gray-400 mt-0.5">
                 {detected.total_rows.toLocaleString()} rows ·{" "}
                 {detected.columns.length} columns
-                {detected.is_saved_mapping && (
-                  <span className="ml-2 text-green-600">
-                    ✓ Saved mapping applied
-                  </span>
-                )}
+                {detected.is_saved_mapping &&
+                  (allRequiredMapped ? (
+                    <span className="ml-2 text-green-600">
+                      ✓ Saved mapping applied
+                    </span>
+                  ) : (
+                    <span className="ml-2 text-amber-600">
+                      The saved mapping leaves out required columns. Choose them
+                      below
+                    </span>
+                  ))}
               </p>
             </div>
             <div className="flex gap-2">
@@ -260,25 +304,77 @@ export default function ColumnMapper({
                 onClick={() => {
                   setStep("upload");
                   setDetected(null);
+                  setCheck(null);
                   setError(null);
                 }}
                 className="px-3 py-1.5 text-sm border border-gray-300 rounded text-gray-600 hover:bg-gray-50"
               >
                 Back
               </button>
-              <button
-                onClick={handleCommit}
-                disabled={!allRequiredMapped || committing || (!!detected.as_of && !asOf)}
-                className="px-4 py-1.5 text-sm bg-sky-500 hover:bg-sky-600 text-white rounded font-medium disabled:opacity-40 transition-colors"
-              >
-                Import {detected.total_rows.toLocaleString()} rows
-              </button>
+              {checksFirst && !check ? (
+                <button
+                  onClick={handleCheck}
+                  disabled={!allRequiredMapped || checking}
+                  className="px-4 py-1.5 text-sm bg-sky-500 hover:bg-sky-600 text-white rounded font-medium disabled:opacity-40 transition-colors"
+                >
+                  {checking ? "Checking..." : "Check the file"}
+                </button>
+              ) : (
+                <button
+                  onClick={handleCommit}
+                  disabled={!allRequiredMapped || committing || (!!detected.as_of && !asOf) || (!!check && (!!check.refused || !check.rows))}
+                  className="px-4 py-1.5 text-sm bg-sky-500 hover:bg-sky-600 text-white rounded font-medium disabled:opacity-40 transition-colors"
+                >
+                  {check ? "Load" : "Import"} {(check?.rows ?? detected.total_rows).toLocaleString()} {check?.rows === 1 ? "row" : "rows"}
+                </button>
+              )}
             </div>
           </div>
 
           {error && (
             <div className="bg-red-50 border border-red-200 rounded p-3 text-sm text-red-600">
               {error}
+            </div>
+          )}
+
+          {check?.refused && (
+            <div role="alert" className="bg-red-50 border border-red-200 rounded p-3 text-sm text-red-600">
+              {check.refused}
+            </div>
+          )}
+
+          {check && !check.refused && (
+            <div role="status" className="bg-white rounded-lg border border-gray-200 p-4 text-sm text-gray-700 space-y-3">
+              <p className="font-medium">
+                {check.rows.toLocaleString()} {check.rows === 1 ? "row" : "rows"} to load, total {usd(check.total)}. Nothing is loaded yet.
+              </p>
+              {check.notes.length > 0 && (
+                <ul className="list-disc pl-5 space-y-0.5 text-amber-800">
+                  {check.notes.map((n) => <li key={n}>{n}</li>)}
+                </ul>
+              )}
+              {check.names.length > 0 && (
+                <div className="max-h-56 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-left text-gray-500">
+                        <th className="py-1 font-medium">Name in the file</th>
+                        <th className="py-1 font-medium text-right">Rows</th>
+                        <th className="py-1 font-medium text-right">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {check.names.map((n) => (
+                        <tr key={n.name} className="border-t border-gray-100">
+                          <td className="py-1">{n.name}</td>
+                          <td className="py-1 text-right">{n.rows.toLocaleString()}</td>
+                          <td className="py-1 text-right">{usd(n.total)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 
@@ -393,12 +489,13 @@ export default function ColumnMapper({
                     </div>
                     <select
                       value={currentVal}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        setCheck(null);
                         setMapping((prev) => ({
                           ...prev,
                           [col]: e.target.value,
-                        }))
-                      }
+                        }));
+                      }}
                       className={`border rounded px-2 py-1.5 text-sm outline-none
                         focus:ring-2 focus:ring-sky-500 w-full transition-colors
                         ${
@@ -484,7 +581,7 @@ export default function ColumnMapper({
         <div className="py-16 text-center space-y-3">
           <div className="w-10 h-10 border-2 border-sky-500 border-t-transparent rounded-full animate-spin mx-auto" />
           <p className="text-sm text-gray-600">
-            Importing {detected?.total_rows.toLocaleString()} rows...
+            Importing {(check?.rows ?? detected?.total_rows)?.toLocaleString()} rows...
           </p>
           <p className="text-xs text-gray-400">This may take a moment</p>
         </div>

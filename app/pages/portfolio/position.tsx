@@ -105,7 +105,7 @@ const ALL_ZONES = ["HOUSTON", "NORTH", "SOUTH", "WEST"];
 const ZONES = ["HOUSTON", "NORTH", "SOUTH", "WEST"] as const;
 const HOUR_BLOCK_TYPES = ["7x16", "5x16", "2x16", "7x8", "7x24"] as const;
 const HOUR_BLOCK_LOAD_TYPES = ["Forecast", "Actual"] as const;
-const RUNS = ["RTM_INITIAL", "RTM_FINAL2", "RTM_TRUEUP3"] as const;
+const RUNS = ["LATEST", "RTM_INITIAL", "RTM_FINAL2", "RTM_TRUEUP3"] as const;
 const HOUR_LABELS = Array.from(
   { length: 24 },
   (_, i) => `HE${String(i + 1).padStart(2, "0")}`,
@@ -396,7 +396,7 @@ function ActualLoadSection({
   if (!data || (!data.with_losses.has_data && !data.unadjusted.has_data)) {
     return (
       <div className="rounded-[var(--r-md)] border p-6 text-center text-sm" style={{ background: "var(--ct-surface-hover)", borderColor: "var(--ct-border-default)", color: "var(--ct-text-muted)" }}>
-        No settlement data loaded for {operDate} / {settlementRun}.
+        No settlement data loaded for {operDate}.
         <br />
         <code className="text-xs mt-1 block" style={{ color: "var(--ct-text-secondary)" }}>
           python process_settlement.py --date {operDate}
@@ -471,7 +471,7 @@ function LoadSelector({
         >
           {RUNS.map((r) => (
             <option key={r} value={r}>
-              {r}
+              {r === "LATEST" ? "Latest available" : r}
             </option>
           ))}
         </select>
@@ -654,7 +654,7 @@ function HourBlocksTab() {
       {/* Selection Criteria Panel */}
       <div className="rounded-[var(--r-lg)] border p-5 space-y-5" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
         <h2 className="text-sm font-bold uppercase tracking-wide" style={{ color: "var(--ct-text-primary)" }}>
-          Hour Blocks — Selection Criteria
+          Selection Criteria
         </h2>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
@@ -918,7 +918,7 @@ export default function PositionScreen() {
 
   // ── Actual load state ──────────────────────────────────────────────────────
   const [operDate, setOperDate] = useState(today());
-  const [settlementRun, setSettlementRun] = useState("RTM_FINAL2");
+  const [settlementRun, setSettlementRun] = useState("LATEST");
 
   const isActualLoadType = ACTUAL_LOAD_TYPES.includes(criteria.load_type);
 
@@ -948,7 +948,7 @@ export default function PositionScreen() {
     } finally {
       setLoading(false);
     }
-  }, [criteria]);
+  }, [criteria, settlementRun]);
 
   function buildZeroRows(zones: string[], hrs: number[]): PositionRow[] {
     const z = Array(hrs.length).fill(0);
@@ -1077,7 +1077,7 @@ export default function PositionScreen() {
           <div className="rounded-[var(--r-lg)] border p-5 space-y-5" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold uppercase tracking-wide" style={{ color: "var(--ct-text-primary)" }}>
-                AMERI Position Screen — Selection Criteria
+                Selection Criteria
               </h2>
             </div>
 

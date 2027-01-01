@@ -63,6 +63,11 @@ async def test_get_engine_for_db_cache_is_stable():
 
 # ── Auth / rep_id cross-check tests ──────────────────────────────────────────
 
+def _request():
+    from fastapi import Request
+    return Request({"type": "http", "method": "GET", "path": "/api/x", "headers": []})
+
+
 async def test_jwt_rep_id_mismatch_raises_403():
     """require_auth must reject a token whose rep_id differs from TENANT_REP_ID."""
     from fastapi import HTTPException
@@ -78,7 +83,7 @@ async def test_jwt_rep_id_mismatch_raises_403():
 
     with patch.dict(os.environ, {"TENANT_REP_ID": "2"}):
         with pytest.raises(HTTPException) as exc_info:
-            await require_auth(credentials=creds)
+            await require_auth(_request(), credentials=creds)
     assert exc_info.value.status_code == 403
 
 
@@ -89,12 +94,13 @@ async def test_jwt_rep_id_match_succeeds():
     from utils.jwt_util import create_token
 
     token = create_token(
-        user_id=1, username="admin", role="1", email="a@a.com", rep_id=1
+        user_id=1, username="admin", role="1", email="a@a.com", rep_id=1,
+        extra_claims={"modules": ["sales"]},
     )
     creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
     with patch.dict(os.environ, {"TENANT_REP_ID": "1"}):
-        payload = await require_auth(credentials=creds)
+        payload = await require_auth(_request(), credentials=creds)
     assert payload["user_id"] == 1
     assert payload["rep_id"] == 1
 
@@ -106,12 +112,13 @@ async def test_jwt_without_rep_id_skips_tenant_check():
     from utils.jwt_util import create_token
 
     token = create_token(
-        user_id=1, username="legacy", role="admin", email="l@l.com"
+        user_id=1, username="legacy", role="admin", email="l@l.com",
+        extra_claims={"modules": ["sales"]},
         # no rep_id kwarg → claim absent from token
     )
     creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
     with patch.dict(os.environ, {"TENANT_REP_ID": "1"}):
-        payload = await require_auth(credentials=creds)
+        payload = await require_auth(_request(), credentials=creds)
     assert payload["user_id"] == 1
     assert "rep_id" not in payload

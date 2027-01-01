@@ -11,6 +11,7 @@ interface Hedge {
   delivery_start: string;
   delivery_end: string;
   block_type: string;
+  buy_sell: string;
   zone: string;
   location: string;
   volume_mw: number;
@@ -18,6 +19,7 @@ interface Hedge {
   instrument_type: string;
   hr_value: number | null;
   gas_price: number | null;
+  sleeve_fee: number | null;
   effective_price: number;
   counterparty: string;
   source: string;
@@ -63,7 +65,7 @@ const LOCATION_TO_ZONE: Record<string, string> = {
   LZ_SOUTH: "SOUTH",
   LZ_WEST: "WEST",
 };
-const BLOCK_TYPES = ["7x16", "7x8", "5x16", "7x24", "HOURLY"];
+const BLOCK_TYPES = ["7x16", "7x8", "5x16", "2x16", "7x24", "HOURLY"];
 const INSTRUMENTS = ["FIXED", "HEAT_RATE", "GAS_BASIS", "INDEX"];
 const SOURCES = ["ICE", "BILATERAL", "NYMEX"];
 
@@ -92,6 +94,7 @@ const EMPTY_FORM = {
   delivery_start: "",
   delivery_end: "",
   block_type: "7x16",
+  buy_sell: "Buy",
   location: "LZ_NORTH",
   zone: "NORTH",
   volume_mw: "",
@@ -99,6 +102,7 @@ const EMPTY_FORM = {
   instrument_type: "FIXED",
   hr_value: "",
   gas_price: "",
+  sleeve_fee: "",
   counterparty: "",
   source: "ICE",
   notes: "",
@@ -198,6 +202,7 @@ export default function HedgingPage() {
             : parseFloat(form.price),
         hr_value: form.hr_value ? parseFloat(form.hr_value) : null,
         gas_price: form.gas_price ? parseFloat(form.gas_price) : null,
+        sleeve_fee: form.sleeve_fee ? parseFloat(form.sleeve_fee) : null,
       };
 
       if (editId) {
@@ -224,6 +229,7 @@ export default function HedgingPage() {
       delivery_start: h.delivery_start?.split("T")[0] || "",
       delivery_end: h.delivery_end?.split("T")[0] || "",
       block_type: h.block_type,
+      buy_sell: h.buy_sell || "Buy",
       location: h.location || "LZ_NORTH", // ← add
       zone: h.zone || "NORTH", // ← add
       volume_mw: String(h.volume_mw),
@@ -231,6 +237,7 @@ export default function HedgingPage() {
       instrument_type: h.instrument_type,
       hr_value: h.hr_value ? String(h.hr_value) : "",
       gas_price: h.gas_price ? String(h.gas_price) : "",
+      sleeve_fee: h.sleeve_fee == null ? "" : String(h.sleeve_fee),
       counterparty: h.counterparty || "",
       source: h.source || "ICE",
       notes: h.notes || "",
@@ -242,8 +249,12 @@ export default function HedgingPage() {
   }
 
   async function handleDelete(id: number, deal: string) {
-    if (!confirm(`Delete deal ${deal}? This cannot be undone.`)) return;
-    await api.delete(`/hedging/${id}`);
+    if (!confirm(`Delete deal ${deal}? It leaves the hedge book; a copy stays in the deal history.`)) return;
+    try {
+      await api.delete(`/hedging/${id}`);
+    } catch (e: any) {
+      alert(e?.response?.data?.detail || "The deal could not be deleted");
+    }
     await fetchAll();
   }
 
@@ -461,7 +472,26 @@ export default function HedgingPage() {
               </div>
 
               {/* Row 3 */}
-              {/* Row 3 */}
+              <div>
+                <label className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--ct-text-secondary)" }}>
+                  Buy / Sell
+                </label>
+                <div className="mt-1 flex gap-1.5">
+                  {["Buy", "Sell"].map((side) => (
+                    <button
+                      key={side}
+                      onClick={() => setField("buy_sell", side)}
+                      className="px-3 py-1.5 text-xs rounded-[var(--r-lg)] border transition-colors"
+                      style={form.buy_sell === side
+                        ? { background: "var(--accent-light)", color: "var(--accent-light-on-solid)", borderColor: "var(--accent-light)" }
+                        : { borderColor: "var(--ct-border-default)", color: "var(--ct-text-secondary)" }}
+                    >
+                      {side}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div>
                 <label className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--ct-text-secondary)" }}>
                   Volume (MW) <span style={{ color: "var(--danger-light)" }}>*</span>
@@ -560,6 +590,24 @@ export default function HedgingPage() {
                   </div>
                 </>
               )}
+
+              <div>
+                <label htmlFor="sleeve-fee" className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--ct-text-secondary)" }}>
+                  Sleeve fee ($/MWh)
+                </label>
+                <input
+                  id="sleeve-fee"
+                  type="number"
+                  value={form.sleeve_fee}
+                  onChange={(e) => setField("sleeve_fee", e.target.value)}
+                  placeholder="Not entered"
+                  step="any"
+                  min="0"
+                  onWheel={(e) => e.currentTarget.blur()}
+                  className="mt-1 w-full border rounded-[var(--r-lg)] px-3 py-2 text-sm font-mono outline-none focus:border-[var(--accent-light)]"
+                  style={{ borderColor: "var(--ct-border-default)", color: "var(--ct-text-primary)" }}
+                />
+              </div>
 
               {/* Row 4 */}
               <div>
@@ -711,12 +759,15 @@ export default function HedgingPage() {
                 </p>
               </div>
             ) : (
-              <div className="rounded-[var(--r-lg)] border overflow-hidden" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
+              <div className="rounded-[var(--r-lg)] border overflow-x-auto" style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b" style={{ background: "var(--ct-surface-hover)", borderColor: "var(--ct-border-default)" }}>
                       <th className="text-left px-4 py-3 text-xs uppercase tracking-wide font-medium" style={{ color: "var(--ct-text-muted)" }}>
                         Deal #
+                      </th>
+                      <th className="text-left px-4 py-3 text-xs uppercase tracking-wide font-medium" style={{ color: "var(--ct-text-muted)" }}>
+                        Buy/Sell
                       </th>
                       <th className="text-left px-4 py-3 text-xs uppercase tracking-wide font-medium" style={{ color: "var(--ct-text-muted)" }}>
                         Zone
@@ -732,6 +783,9 @@ export default function HedgingPage() {
                       </th>
                       <th className="text-right px-4 py-3 text-xs uppercase tracking-wide font-medium" style={{ color: "var(--ct-text-muted)" }}>
                         Price
+                      </th>
+                      <th className="text-right px-4 py-3 text-xs uppercase tracking-wide font-medium" style={{ color: "var(--ct-text-muted)" }}>
+                        Sleeve fee
                       </th>
                       <th className="text-left px-4 py-3 text-xs uppercase tracking-wide font-medium" style={{ color: "var(--ct-text-muted)" }}>
                         Location
@@ -756,6 +810,9 @@ export default function HedgingPage() {
                       >
                         <td className="px-4 py-3 font-mono text-xs font-semibold" style={{ color: "var(--ct-text-primary)" }}>
                           {h.deal_number}
+                        </td>
+                        <td className="px-4 py-3 text-xs" style={{ color: "var(--ct-text-secondary)" }}>
+                          {h.buy_sell}
                         </td>
                         <td className="px-4 py-3">
                           <span className="text-xs font-medium px-2 py-0.5 rounded-[var(--r-sm)]"
@@ -787,6 +844,9 @@ export default function HedgingPage() {
                               {h.hr_value} HR × ${h.gas_price}
                             </div>
                           )}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono" style={{ color: "var(--ct-text-primary)" }}>
+                          {h.sleeve_fee == null ? "—" : `$${fmt(h.sleeve_fee, 4)}`}
                         </td>
                         <td className="px-4 py-3 text-xs" style={{ color: "var(--ct-text-muted)" }}>
                           {h.location || "—"}
@@ -844,6 +904,9 @@ export default function HedgingPage() {
                       Zone
                     </th>
                     <th className="text-left px-4 py-2 text-xs uppercase font-medium" style={{ color: "var(--ct-text-muted)" }}>
+                      Buy/Sell
+                    </th>
+                    <th className="text-left px-4 py-2 text-xs uppercase font-medium" style={{ color: "var(--ct-text-muted)" }}>
                       Block
                     </th>
                     <th className="text-left px-4 py-2 text-xs uppercase font-medium" style={{ color: "var(--ct-text-muted)" }}>
@@ -867,7 +930,7 @@ export default function HedgingPage() {
                   {summary.by_zone.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={7}
+                        colSpan={8}
                         className="text-center py-8 text-sm"
                         style={{ color: "var(--ct-text-muted)" }}
                       >
@@ -882,6 +945,9 @@ export default function HedgingPage() {
                             style={{ background: "var(--accent-light-tint)", color: "var(--accent-light)" }}>
                             {r.zone}
                           </span>
+                        </td>
+                        <td className="px-4 py-2 text-xs" style={{ color: "var(--ct-text-secondary)" }}>
+                          {r.buy_sell}
                         </td>
                         <td className="px-4 py-2 text-xs" style={{ color: "var(--ct-text-secondary)" }}>
                           {r.block_type}

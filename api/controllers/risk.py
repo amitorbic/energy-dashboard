@@ -19,8 +19,8 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from utils.delivery_hours import block_hours, load_full_holidays
 from utils.zone_mapping import get_load_zones
-from controllers.mtm import _delivery_hours
 from controllers.portfolio import get_forecast_data
 
 LOAD_ZONES = get_load_zones()
@@ -181,11 +181,13 @@ async def calculate_price_risk(db: AsyncSession) -> dict:
         )
     ).mappings().fetchall()
 
+    # the size of the book, so buys and sells both add to it
+    holidays = await load_full_holidays(db)
     portfolio_value = 0.0
     for h in hedge_rows:
         volume_mw = float(h["volume_mw"] or 0)
         deal_price = float(h["price"] or 0)
-        hours = _delivery_hours(h["block_type"], h["delivery_start"], h["delivery_end"])
+        hours = block_hours(h["block_type"], h["delivery_start"], h["delivery_end"], holidays)
         portfolio_value += volume_mw * deal_price * hours
 
     mtm_pct = (total_mtm / portfolio_value * 100) if portfolio_value else 0.0

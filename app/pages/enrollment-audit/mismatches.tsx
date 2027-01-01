@@ -15,6 +15,7 @@ interface Mismatch {
   company_name: string | null;
   confirmation_sid: number | null;
   contract_serial: number | null;
+  outside?: boolean;
   reviewed: { note: string; done_by: string; done_at: string } | null;
 }
 interface Result {
@@ -60,7 +61,7 @@ function Row({ r, label, onDone }: { r: Mismatch; label: string; onDone: (error?
         <div style={{ color: "var(--ct-text-primary)" }}>{r.company_name || "—"}</div>
         <div className="font-mono whitespace-nowrap">{r.esi_id || "No ESI ID"}</div>
         <div style={{ color: "var(--ct-text-muted)" }}>
-          {[r.customer_id && `Customer ${r.customer_id}`, r.confirmation_sid && `Confirmation ${r.confirmation_sid}`,
+          {[r.outside && "Outside system", r.customer_id && `Customer ${r.customer_id}`, r.confirmation_sid && `Confirmation ${r.confirmation_sid}`,
             r.contract_serial && `Contract ${r.contract_serial}`].filter(Boolean).join(" · ")}
         </div>
       </td>

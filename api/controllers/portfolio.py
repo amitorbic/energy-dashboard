@@ -6,6 +6,7 @@ from typing import Optional
 import sqlalchemy as sa
 from utils.unsynced_contracts import get_unsynced_summary
 from utils.company_shape import LEVEL_MAX_AGE
+from utils.delivery_hours import hour_in_block as _hour_in_block, load_full_holidays, signed
 from utils.zone_mapping import (
     weather_to_load,
     get_zone_mapping_from_db,
@@ -403,6 +404,63 @@ async def get_portfolio_forecast(
     }
 
 
+# ── Which settlement run to show ──────────────────────────────────────────────
+
+LATEST_RUN = "LATEST"
+
+
+def _run_stage(run: str) -> int:
+    """ERCOT settles a day as initial, then final, then true-up."""
+    return 1 if "INITIAL" in run else 2 if "FINAL" in run else 3
+
+
+def pick_runs(available, wanted: str) -> dict:
+    """
+    {day: run to show}. available: (day, run, loaded_at) of every run that has data.
+    The run asked for where the day has it, otherwise the day's latest run, so a
+    day with data is never blank. Same stage: the one loaded last.
+    """
+    by_day: dict = {}
+    for day, run, loaded_at in available:
+        by_day.setdefault(_as_date(day), {})[run] = loaded_at
+    return {
+        day: wanted if wanted in runs
+        else max(runs, key=lambda run: (_run_stage(run), str(runs[run] or "")))
+        for day, runs in by_day.items()
+    }
+
+
+def run_notes(picked: dict, wanted: str, days: int) -> list[str]:
+    """Says which runs the actual load came from, and what has none."""
+    if not picked:
+        return ["No actual load is loaded for these dates. The load zeros below are not real values."]
+    count: dict[str, int] = {}
+    for run in picked.values():
+        count[run] = count.get(run, 0) + 1
+    used = ", ".join(
+        run if len(count) == 1 else f"{run} ({n} day{'s' if n > 1 else ''})" for run, n in sorted(count.items())
+    )
+    notes = [f"Actual load from settlement run: {used}."]
+    if wanted != LATEST_RUN and any(run != wanted for run in picked.values()):
+        notes.append(f"{wanted} has no data for some or all of these days, so their latest run is shown.")
+    if len(picked) < days:
+        notes.append(f"No actual load is loaded for {days - len(picked)} of {days} days; they count as zero.")
+    return notes
+
+
+async def load_runs(db, table: str, start, end, wanted: str) -> dict:
+    result = await db.execute(
+        text(f"""
+        SELECT oper_date, settlement_run, MAX(loaded_at)
+        FROM   {table}
+        WHERE  oper_date BETWEEN :a AND :b
+        GROUP  BY oper_date, settlement_run
+    """),
+        {"a": str(start), "b": str(end)},
+    )
+    return pick_runs(result.fetchall(), wanted)
+
+
 async def get_position_data(criteria: dict, db: AsyncSession):
     from datetime import date, timedelta
 
@@ -413,7 +471,7 @@ async def get_position_data(criteria: dict, db: AsyncSession):
     zones = criteria.get("zones", get_load_zones())
     load_type = criteria.get("load_type", "Forecast")
     granularity = criteria.get("granularity", "hourly")
-    settlement_run = criteria.get("settlement_run", "RTM_FINAL2")
+    settlement_run = criteria.get("settlement_run", LATEST_RUN)
     use_actuals = load_type in ["Actual (With Losses)", "Actual (Unadjusted)"]
 
     start = date.fromisoformat(from_date)
@@ -453,7 +511,10 @@ async def get_position_data(criteria: dict, db: AsyncSession):
     zone_load = {z: [0.0] * n for z in zones}
 
     # ── Load from portfolio tables ────────────────────────────────────────────
+    notes: list[str] = []
     if use_actuals:
+        day_runs = await load_runs(db, load_table, start, end, settlement_run)
+        notes = run_notes(day_runs, settlement_run, (end - start).days + 1)
         d = start
         hour_offset = 0
 
@@ -474,7 +535,7 @@ async def get_position_data(criteria: dict, db: AsyncSession):
             """),
                 {
                     "oper_date": str(d),
-                    "settlement_run": settlement_run,
+                    "settlement_run": day_runs.get(d),
                     "int_start": int_start,
                     "int_end": int_end,
                 },
@@ -532,7 +593,7 @@ async def get_position_data(criteria: dict, db: AsyncSession):
     )
     rows = _position_rows(zones, zone_load, loc_supply, load_label, granularity)
 
-    return {"rows": rows, "hours": hours, "criteria": criteria}
+    return {"rows": rows, "hours": hours, "criteria": criteria, "notes": notes}
 
 
 # ── Zone extraction helpers ───────────────────────────────────────────────────
@@ -576,6 +637,10 @@ async def get_load_with_losses(
       "has_data": True
     }
     """
+    day_runs = await load_runs(
+        db, "portfolio_load_with_losses", oper_date, oper_date, settlement_run
+    )
+    settlement_run = next(iter(day_runs.values()), settlement_run)
     zone_filter = "AND settlement_zone = :zone" if zone else ""
     sql = _LOAD_QUERY.format(
         table="portfolio_load_with_losses", zone_filter=zone_filter
@@ -599,6 +664,10 @@ async def get_load_unadjusted(
     """
     Same shape as get_load_with_losses but from portfolio_load_unadjusted.
     """
+    day_runs = await load_runs(
+        db, "portfolio_load_unadjusted", oper_date, oper_date, settlement_run
+    )
+    settlement_run = next(iter(day_runs.values()), settlement_run)
     zone_filter = "AND settlement_zone = :zone" if zone else ""
     sql = _LOAD_QUERY.format(table="portfolio_load_unadjusted", zone_filter=zone_filter)
     params = {"oper_date": oper_date, "settlement_run": settlement_run}
@@ -700,13 +769,17 @@ def _as_date(v):
 
 
 def _supply_by_location(
-    hedges, full_holidays, start, end, from_he, through_he, granularity, hours
+    hedges, full_holidays, start, end, from_he, through_he, granularity, hours, dam=()
 ) -> dict[str, list[float]]:
     """
-    Hedge supply per location, one value per grid column, in the column's unit.
-    A deal counts only on days inside its delivery dates and on hours inside
-    its own block.
+    Supply per location, one value per grid column, in the column's unit.
+    A hedge counts only on days inside its delivery dates and on hours inside
+    its own block; a DAM purchase on its own day and hour. Sales take away.
     """
+    dam_mw: dict[tuple, dict[str, float]] = {}
+    for r in dam:
+        by_loc = dam_mw.setdefault((_as_date(r["oper_date"]), r["hour_ending"]), {})
+        by_loc[r["location"]] = by_loc.get(r["location"], 0.0) + signed(r["volume_mw"], r["buy_sell"])
     supply = {loc: [0.0] * len(hours) for loc in ALL_LOCATIONS}
     column = {label: i for i, label in enumerate(hours)}
     pos = 0
@@ -721,11 +794,11 @@ def _supply_by_location(
             and _as_date(h["delivery_start"]) <= d <= _as_date(h["delivery_end"])
         ]
         for he in range(he_start, he_end + 1):
-            mw: dict[str, float] = {}
+            mw = {loc: v for loc, v in dam_mw.get((d, he), {}).items() if loc in supply}
             for h in live:
                 if _hour_in_block(d, he, h["block_type"], full_holidays):
                     loc = h["location"]
-                    mw[loc] = mw.get(loc, 0.0) + float(h["volume_mw"])
+                    mw[loc] = mw.get(loc, 0.0) + signed(h["volume_mw"], h.get("buy_sell"))
             if granularity == "fifteen_min":
                 for loc, v in mw.items():
                     supply[loc][pos : pos + 4] = [v] * 4
@@ -748,7 +821,7 @@ async def _hedge_supply(
 ) -> dict[str, list[float]]:
     hedge_result = await db.execute(
         text("""
-        SELECT location, block_type, volume_mw, delivery_start, delivery_end
+        SELECT location, block_type, volume_mw, delivery_start, delivery_end, buy_sell
         FROM   hedge_book
         WHERE  delivery_start <= :end_date
           AND  delivery_end   >= :start_date
@@ -756,12 +829,17 @@ async def _hedge_supply(
         {"start_date": str(start), "end_date": str(end)},
     )
     hedges = [dict(r) for r in hedge_result.mappings()]
-    holiday_result = await db.execute(
-        text("SELECT observed_date FROM ercot_holidays WHERE holiday_type = 'FULL'")
+    dam_result = await db.execute(
+        text("""
+        SELECT oper_date, hour_ending, location, volume_mw, buy_sell
+        FROM   dam_purchases
+        WHERE  oper_date BETWEEN :start_date AND :end_date
+    """),
+        {"start_date": str(start), "end_date": str(end)},
     )
-    full_holidays = {_as_date(row[0]) for row in holiday_result.fetchall()}
     return _supply_by_location(
-        hedges, full_holidays, start, end, from_he, through_he, granularity, hours
+        hedges, await load_full_holidays(db), start, end, from_he, through_he, granularity, hours,
+        [dict(r) for r in dam_result.mappings()],
     )
 
 
@@ -1501,27 +1579,9 @@ Each row is one hour (load_mw is the average MW for that hour — MWh over a
 sum of hedge_book deals whose OWN block_type covers that hour (a 7x24 hedge
 covers every hour, a 7x8 hedge only covers off-peak hours, etc.) — not just
 deals matching the criteria's selected block_type — so the trader sees the
-full hedged position against the shape.
+full hedged position against the shape. DAM purchases count in their own hour,
+and sales take away.
 """
-
-def _hour_in_block(d: date, he: int, block_type: str, full_holidays: set) -> bool:
-    peak = 7 <= he <= 22
-    off_peak = he <= 6 or he >= 23
-    is_weekend = d.weekday() >= 5
-    is_holiday = d in full_holidays
-
-    if block_type == "7x24":
-        return True
-    if block_type == "7x16":
-        return peak
-    if block_type == "5x16":
-        return peak and not is_weekend and not is_holiday
-    if block_type == "2x16":
-        return peak and (is_weekend or is_holiday)
-    if block_type == "7x8":
-        return off_peak
-    return False
-
 
 async def get_hour_blocks_data(criteria: dict, db: AsyncSession) -> dict:
     from datetime import date, timedelta
@@ -1546,7 +1606,10 @@ async def get_hour_blocks_data(criteria: dict, db: AsyncSession) -> dict:
     zone_load: dict[tuple, float] = {}  # (date, hour_ending) -> avg MW, all zones
 
     if load_type == "Actual":
-        settlement_run = criteria.get("settlement_run", "RTM_FINAL2")
+        settlement_run = criteria.get("settlement_run", LATEST_RUN)
+        day_runs = await load_runs(
+            db, "portfolio_load_with_losses", start, end, settlement_run
+        )
 
         d = start
         while d <= end:
@@ -1557,7 +1620,7 @@ async def get_hour_blocks_data(criteria: dict, db: AsyncSession) -> dict:
                 WHERE  oper_date      = :oper_date
                   AND  settlement_run = :settlement_run
             """),
-                {"oper_date": str(d), "settlement_run": settlement_run},
+                {"oper_date": str(d), "settlement_run": day_runs.get(d)},
             )
             for row in result.fetchall():
                 if row[1] not in zones:
@@ -1610,7 +1673,7 @@ async def get_hour_blocks_data(criteria: dict, db: AsyncSession) -> dict:
     # ── Step 3: All hedge deals overlapping the range (any block type) ───────
     hedge_result = await db.execute(
         text("""
-        SELECT zone, volume_mw, block_type, delivery_start, delivery_end
+        SELECT zone, volume_mw, block_type, delivery_start, delivery_end, buy_sell
         FROM   hedge_book
         WHERE  delivery_start <= :end_date
           AND  delivery_end   >= :start_date
@@ -1618,6 +1681,19 @@ async def get_hour_blocks_data(criteria: dict, db: AsyncSession) -> dict:
         {"start_date": from_date, "end_date": through_date},
     )
     hedges = [dict(r) for r in hedge_result.mappings() if r["zone"] in zones]
+    dam_result = await db.execute(
+        text("""
+        SELECT oper_date, hour_ending, zone, volume_mw, buy_sell
+        FROM   dam_purchases
+        WHERE  oper_date BETWEEN :start_date AND :end_date
+    """),
+        {"start_date": from_date, "end_date": through_date},
+    )
+    dam_mw: dict[tuple, float] = {}
+    for r in dam_result.mappings():
+        if r["zone"] in zones:
+            key = (_as_date(r["oper_date"]), r["hour_ending"])
+            dam_mw[key] = dam_mw.get(key, 0.0) + signed(r["volume_mw"], r["buy_sell"])
 
     # ── Step 4: One row per hour in the selected block ────────────────────────
     rows: list[dict] = []
@@ -1628,8 +1704,8 @@ async def get_hour_blocks_data(criteria: dict, db: AsyncSession) -> dict:
                 continue
 
             load_mw = zone_load.get((d, he), 0.0)
-            supply_mw = sum(
-                float(h["volume_mw"])
+            supply_mw = dam_mw.get((d, he), 0.0) + sum(
+                signed(h["volume_mw"], h["buy_sell"])
                 for h in hedges
                 if h["delivery_start"] <= d
                 and h["delivery_end"] >= d

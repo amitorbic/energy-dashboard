@@ -114,7 +114,9 @@ from routers import sample_bill
 
 app.include_router(sample_bill.router, prefix="/api", dependencies=_sales)
 from routers.payment import router as payment_router
+from routers.payment_agent import router as payment_agent_router
 
+app.include_router(payment_agent_router, dependencies=_audit)  # before /{payment_id}
 app.include_router(payment_router, dependencies=_audit)
 from routers.collections import router as collections_router
 
@@ -135,6 +137,10 @@ from routers.dam import router as dam_router
 
 app.include_router(dam_router, prefix="/api", dependencies=_portfolio)
 
+from routers.deal_entry import router as deal_entry_router
+
+app.include_router(deal_entry_router, prefix="/api", dependencies=_portfolio)
+
 from routers.mtm import router as mtm_router
 
 app.include_router(mtm_router, prefix="/api", dependencies=_portfolio)
@@ -146,6 +152,18 @@ app.include_router(risk_router, prefix="/api", dependencies=_portfolio)
 from routers.ercot_market import router as ercot_market_router
 
 app.include_router(ercot_market_router, prefix="/api", dependencies=_portfolio)
+
+from routers.price_forecasting import router as price_forecasting_router
+
+app.include_router(price_forecasting_router, prefix="/api", dependencies=_portfolio)
+
+from routers.settlement import router as settlement_router
+
+app.include_router(settlement_router, prefix="/api", dependencies=_portfolio)
+
+from routers.portfolio_agent import router as portfolio_agent_router
+
+app.include_router(portfolio_agent_router, prefix="/api", dependencies=_portfolio)
 
 from routers import enrollment
 
@@ -226,3 +244,7 @@ app.include_router(monitoring_router, prefix="/api", dependencies=_portfolio)
 from routers import email_replies as email_replies_router
 
 app.include_router(email_replies_router.router, prefix="/api")
+
+from routers import oversight as oversight_router
+
+app.include_router(oversight_router.router, prefix="/api")  # managers only; it checks modules per agent

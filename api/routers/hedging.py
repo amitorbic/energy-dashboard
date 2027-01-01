@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
+from middleware.auth import require_auth
 from utils.database import get_db
+from utils.deal_history import who_is
 from controllers.hedging import (
     add_hedge,
     get_hedges,
@@ -34,22 +36,9 @@ async def list_hedges(
 
 
 @router.post("")
-async def create_hedge(data: dict, db: AsyncSession = Depends(get_db)):
+async def create_hedge(data: dict, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
     """Add new hedge — deal_number is mandatory"""
-    if not data.get("deal_number"):
-        raise HTTPException(status_code=400, detail="Deal number is mandatory")
-    if not data.get("zone"):
-        raise HTTPException(status_code=400, detail="Zone is required")
-    if not data.get("delivery_start") or not data.get("delivery_end"):
-        raise HTTPException(
-            status_code=400, detail="Delivery start and end dates required"
-        )
-    if not data.get("volume_mw") or float(data.get("volume_mw", 0)) <= 0:
-        raise HTTPException(status_code=400, detail="Volume must be greater than 0")
-    if not data.get("price") or float(data.get("price", 0)) <= 0:
-        raise HTTPException(status_code=400, detail="Price must be greater than 0")
-    result = await add_hedge(data, db)
-    return result
+    return await add_hedge(data, who_is(user), db)
 
 
 @router.get("/{hedge_id}")
@@ -61,14 +50,12 @@ async def get_one_hedge(hedge_id: int, db: AsyncSession = Depends(get_db)):
 
 
 @router.put("/{hedge_id}")
-async def edit_hedge(hedge_id: int, data: dict, db: AsyncSession = Depends(get_db)):
-    if not data.get("deal_number"):
-        raise HTTPException(status_code=400, detail="Deal number is mandatory")
-    await update_hedge(hedge_id, data, db)
+async def edit_hedge(hedge_id: int, data: dict, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    await update_hedge(hedge_id, data, who_is(user), db)
     return {"status": "updated"}
 
 
 @router.delete("/{hedge_id}")
-async def remove_hedge(hedge_id: int, db: AsyncSession = Depends(get_db)):
-    await delete_hedge(hedge_id, db)
+async def remove_hedge(hedge_id: int, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    await delete_hedge(hedge_id, who_is(user), db)
     return {"status": "deleted"}

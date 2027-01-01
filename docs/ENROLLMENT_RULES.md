@@ -274,7 +274,44 @@ Pages: Agent (`/enrollment/agent`) and Agent Rulebook (`/enrollment/agent-rules`
 - It also tells what happened to a confirmation: saved, emailed, the boxes ticked on it (received/signed,
   credit, executed, forwarded) and enrolled. It only reads these. Signed is a box staff tick; no signature
   is collected. When it is not ticked, Pending Enrollment and the agent's batches warn; nothing is blocked.
+- The AI never writes an answer. It only picks which of our topics and rules fit, and the agent shows their text word
+  for word. If none fits, the agent answers from its own topics or says it does not know.
 - The cloud AI never gets a question with an email address or a long number in it.
+
+### Agent calls (built locally 2026-12-25, not live)
+
+Page: Agent Calls (`/enrollment/agent-calls`). Needs migration 092. Browser test calls only, on DEMO customers;
+what the caller says goes to OpenAI, and the answer to the voice service.
+
+- The AI only sorts what the caller wants. Every spoken sentence is fixed text in English and Spanish
+  (`api/utils/enrollment_call.py`), a date or status from the enrollment, ERCOT's own reject reason, or an
+  approved company rule, word for word.
+- The caller is staff (no identity check) or a customer (confirms who they are, then says the customer ID or
+  ESI ID, which code compares, three tries). The reason for the call is picked before it starts and answered first.
+- Something asked before the customer ID is confirmed is kept and answered right after.
+- A customer is not told the reject reason; a colleague calls back. Staff hear it.
+- Requests (cancel, other start date, correction, new enrollment) and hand-offs (billing, past due, a person)
+  are written down in the caller's words for a person. No enrollment changes because of a call.
+- Company rules and the longer staff topics are in English only, so they are used only on English staff calls.
+- Limit: 30 test calls per person and 100 in all in 24 hours (`ENROLLMENT_CALLS_PER_DAY=30,100`).
+- The made-up callers DEMO-E1001 to DEMO-E1006 are written in the code and are never in the database.
+
+### Outside system (built locally 2026-12-25, not live)
+
+Page: Outside System (`/enrollment/outside`). Code: `api/controllers/enrollment_outside.py`. Needs migration 093.
+For a REP that keeps its own enrollment and billing system and uses only the agent and the audit.
+
+- The REP's account list is uploaded as .xlsx or .csv. The page suggests what each column and status word means,
+  by name only (no AI). Unclear words and rate units are left for a person. A manager approves it once; later
+  files are read the same way.
+- Checking a file saves nothing. Loading adds and updates accounts; an account missing from a later file is kept.
+  Rows with a problem are listed and left out.
+- These accounts are kept apart from ours: no batch, contract, customer or bill is made from them.
+- The audit compares what the file holds and shows differences on Mismatches as "Outside system".
+- The agent lists their ERCOT rejects and missing answers, answers staff questions, drafts emails and takes test
+  calls (DEMO- customer IDs only).
+- Work goes back as a to-do sheet in Excel with the REP's own column names. There is no direct connection to
+  their system.
 
 ## Implementation Status (as of 2026-09-21)
 

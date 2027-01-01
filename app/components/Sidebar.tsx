@@ -51,10 +51,14 @@ export const SECTIONS: NavSection[] = [
     label: "Portfolio",
     items: [
       { label: "Portfolio", href: "/portfolio", product: "portfolio" },
+      { label: "Portfolio Agent", href: "/portfolio/agent", product: "portfolio" },
       { label: "Position Screen", href: "/portfolio/position", product: "portfolio" },
       { label: "Hedging", href: "/portfolio/hedging", product: "portfolio" },
       { label: "DAM", href: "/portfolio/dam", product: "portfolio" },
+      { label: "Deal Entry", href: "/portfolio/deal-entry", product: "portfolio" },
       { label: "MTM", href: "/portfolio/mtm", product: "portfolio" },
+      { label: "Price Forecasting", href: "/portfolio/price-forecasting", product: "portfolio" },
+      { label: "Shadow Settlement", href: "/portfolio/settlement", product: "portfolio" },
       { label: "Risk", href: "/portfolio/risk", product: "portfolio" },
       { label: "Monitoring", href: "/monitoring/checkpoints", product: "portfolio" },
     ],
@@ -74,7 +78,7 @@ export const SECTIONS: NavSection[] = [
   },
   {
     label: "Admin",
-    items: [{ label: "Admin", href: "/admin" }],
+    items: [{ label: "Admin", href: "/admin" }, { label: "Agent Oversight", href: "/oversight" }],
     adminOnly: true,
   },
 ];
@@ -118,10 +122,12 @@ const ICONS: Record<string, React.ReactNode> = {
   ),
   "Past Due": <path d="M7.5 1v13M2 6l5.5-5 5.5 5" />,
   Portfolio: <rect x="1.5" y="5" width="12" height="8" rx="1" />,
+  "Portfolio Agent": <path d="M2 2.5h11v7.5H7L4 12.5V10H2zM5 5.5h5M5 7.5h3" />,
   "Position Screen": <path d="M2 12.5h11M4.5 12.5V6M7.5 12.5V3M10.5 12.5V8.5" />,
   Hedging: <path d="M2 7.5h11M7.5 2v11M4 4.5l7 6M11 4.5l-7 6" />,
   DAM: <path d="M1.5 9 4 4l3.5 3L11 2l2.5 3.5" />,
   MTM: <path d="M1.5 12 5 7l3 3 5.5-6.5M9.5 3.5h4v4" />,
+  "Price Forecasting": <path d="M2 2v11h11M4 10l2.5-3.5L9 8.5M9 8.5l3.5-5" />,
   Risk: (
     <>
       <path d="M7.5 1.5 13 3.5v4c0 3.5-2.3 5.7-5.5 7-3.2-1.3-5.5-3.5-5.5-7v-4z" />
@@ -141,6 +147,12 @@ const ICONS: Record<string, React.ReactNode> = {
     </>
   ),
   Admin: <circle cx="7.5" cy="7.5" r="1.8" />,
+  "Agent Oversight": (
+    <>
+      <path d="M1 7.5s2.5-4 6.5-4 6.5 4 6.5 4-2.5 4-6.5 4-6.5-4-6.5-4z" />
+      <circle cx="7.5" cy="7.5" r="1.8" />
+    </>
+  ),
   Monitoring: (
     <>
       <path d="M1.5 8h3l1.5-4 2.5 8 2-6 1 2h2" />

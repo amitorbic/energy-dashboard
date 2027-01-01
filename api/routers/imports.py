@@ -18,6 +18,8 @@ import re
 
 from utils.database import get_db
 from utils import ar_intake
+from controllers import payment_files
+from controllers.account_ledger import LedgerError
 from middleware.auth import require_auth
 
 # Every route needs a logged-in user; _require_file_type_access then checks
@@ -32,7 +34,11 @@ FILE_TYPE_MODULE = {
     "AR_SHEET": "operations",
     "PAYMENT_SHEET": "audit",
     "BILLING_SHEET": "audit",
+    "HISTORY_SHEET": "audit",
 }
+
+# The payments module's files: checked before loading, and the same file only once.
+PAYMENT_FILES = ("PAYMENT_SHEET", "HISTORY_SHEET")
 
 ALLOWED_EXTS = (".xlsx", ".xls", ".csv")
 _FILE_KEY_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -117,13 +123,20 @@ FILE_TYPE_CONFIG = {
     },
     "PAYMENT_SHEET": {
         "label": "Payment Sheet",
-        "required": ["esiid", "amount", "payment_date"],
-        "optional": ["account_number", "customer_name", "method", "reference_number"],
+        "required": ["amount", "payment_date"],
+        "optional": ["account_number", "esiid", "customer_name", "method", "reference_number"],
     },
     "BILLING_SHEET": {
         "label": "Billing Sheet",
         "required": ["esiid", "invoice_amount", "invoice_date"],
         "optional": ["account_number", "customer_name", "due_date", "usage_kwh"],
+    },
+    "HISTORY_SHEET": {
+        "label": "Old history of a new REP",
+        "required": ["account_number", "entry_date", "entry_name", "entry_amount"],
+        "optional": ["customer_name", "esiid", "posted_on", "comments", "made_by", "old_entered_by", "old_modified_by",
+                     "old_modified_date", "old_id", "plan_group", "utility_name", "market", "operating_company", "trans_type",
+                     "charge_code", "charge_desc", "tax_code", "tax_desc", "quantity"],
     },
 }
 
@@ -154,6 +167,27 @@ ALL_SYSTEM_FIELDS = {
     "invoice_date": {"label": "Invoice date"},
     "due_date": {"label": "Due date"},
     "usage_kwh": {"label": "Usage (kWh)"},
+    # Old history of a new REP
+    "entry_date": {"label": "Entry date"},
+    "entry_name": {"label": "Name of the entry (late fee, transfer...)"},
+    "entry_amount": {"label": "Entry amount (plus = owed, minus = credit)"},
+    "posted_on": {"label": "Posted date"},
+    "comments": {"label": "Comments (staff only)"},
+    "made_by": {"label": "Manual or system (1000 = manual, 0 = system)"},
+    "old_entered_by": {"label": "Entered by"},
+    "old_modified_by": {"label": "Changed by"},
+    "old_modified_date": {"label": "Changed on"},
+    "old_id": {"label": "Old system's ID for the entry"},
+    "plan_group": {"label": "Plan group"},
+    "utility_name": {"label": "Utility"},
+    "market": {"label": "Market"},
+    "operating_company": {"label": "Company"},
+    "trans_type": {"label": "Transaction type"},
+    "charge_code": {"label": "Charge code"},
+    "charge_desc": {"label": "Charge description"},
+    "tax_code": {"label": "Tax code"},
+    "tax_desc": {"label": "Tax description"},
+    "quantity": {"label": "Quantity"},
     # AR snapshot fields
     **{f: {"label": ar_intake.AR_FIELDS[f][0]} for f in _AR_SNAPSHOT_FIELDS},
     # Always available
@@ -184,14 +218,21 @@ def _parse_as_of(v):
         raise HTTPException(status_code=400, detail="as_of must be YYYY-MM-DD")
 
 
-def _read_table(path: str) -> "pd.DataFrame":
-    """Whole first sheet, every cell as text.
+def _read_table(path: str, file_type: str = "") -> "pd.DataFrame":
+    """Whole first sheet, every cell as text. An old history workbook can start
+    with a summary sheet, so there it is the sheet with the most rows.
 
     Letting pandas guess types turns a 22-digit ESIID into a float
     (1.0443720000e+21) and silently corrupts the account key.
     """
     if path.lower().endswith(".csv"):
         return pd.read_csv(path, dtype=str, keep_default_na=False, na_values=[""])
+    if file_type == "HISTORY_SHEET":
+        sheets = pd.read_excel(path, dtype=str, sheet_name=None)
+        name = max(sheets, key=lambda n: len(sheets[n]))
+        df = sheets[name]
+        df.attrs["sheet"] = (str(name), len(sheets))
+        return df
     return pd.read_excel(path, dtype=str)
 
 
@@ -277,7 +318,7 @@ def auto_detect_mapping(columns: list, file_type: str) -> dict:
 @router.post("/detect-columns")
 async def detect_columns(
     file: UploadFile = File(...),
-    file_type: str = Query(..., description="AR_SHEET | PAYMENT_SHEET | BILLING_SHEET"),
+    file_type: str = Query(..., description="AR_SHEET | PAYMENT_SHEET | BILLING_SHEET | HISTORY_SHEET"),
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_auth),
 ):
@@ -309,7 +350,7 @@ async def detect_columns(
             )
 
     try:
-        df_full = _read_table(temp_path)
+        df_full = _read_table(temp_path, file_type)
     except Exception as e:
         os.remove(temp_path)
         raise HTTPException(status_code=400, detail=f"Could not parse file: {e}")
@@ -329,6 +370,13 @@ async def detect_columns(
         )
         row = result.fetchone()
         saved_mapping = json.loads(row[0]) if row and row[0] else None
+        # Each old system has its own layout: a mapping saved for another one is no use.
+        if file_type == "HISTORY_SHEET" and saved_mapping and set(saved_mapping) != set(columns):
+            saved_mapping = None
+        # A payment sheet with other column names: the saved choices don't fit it.
+        if file_type == "PAYMENT_SHEET" and saved_mapping and any(
+                f != "skip" and c not in columns for c, f in saved_mapping.items()):
+            saved_mapping = None
 
     config = FILE_TYPE_CONFIG[file_type]
     warnings: list[str] = []
@@ -408,7 +456,13 @@ async def detect_columns(
         }
         suggested_mapping = saved_mapping or proposed
     else:
-        suggested_mapping = saved_mapping or auto_detect_mapping(columns, file_type)
+        suggested_mapping = saved_mapping or (
+            payment_files.history_mapping(columns) if file_type == "HISTORY_SHEET"
+            else auto_detect_mapping(columns, file_type))
+        sheet, sheets = df_full.attrs.get("sheet", ("", 1))
+        if sheets > 1:
+            warnings.append(f"The file has {sheets} sheets. Only the longest one is read: \"{sheet}\", {total_rows:,} rows. "
+                            "If that is the wrong one, save the right sheet as its own file.")
         ar_extra = {}
 
     return {
@@ -490,6 +544,35 @@ async def save_mapping(
 
 
 # =============================================================================
+# CHECK (payment files only)
+# What the file holds with this mapping: rows, total, problems. Saves nothing.
+# =============================================================================
+
+
+@router.post("/check")
+async def check_file(
+    payload: dict,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
+):
+    file_type, mapping = payload.get("file_type"), payload.get("mapping")
+    if file_type not in PAYMENT_FILES or not isinstance(mapping, dict):
+        raise HTTPException(status_code=400, detail="Give file_type PAYMENT_SHEET or HISTORY_SHEET, and the mapping")
+    _require_file_type_access(user, file_type)
+    missing = [r for r in FILE_TYPE_CONFIG[file_type]["required"] if r not in mapping.values()]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Missing required field mappings: {', '.join(missing)}")
+    path = _temp_path(payload.get("file_key"), payload.get("filename"))
+    if not os.path.exists(path):
+        raise HTTPException(status_code=400, detail="Upload session expired — please re-upload the file.")
+    rows = _apply_mapping(
+        _read_table(path, file_type).fillna("").astype(str).to_dict(orient="records"), mapping, file_type)
+    found = (await payment_files.check_history(db, rows) if file_type == "HISTORY_SHEET"
+             else payment_files.check_payments(rows))
+    return {**found, "refused": await payment_files.loaded_before(db, file_type, payment_files.file_hash(path))}
+
+
+# =============================================================================
 # STEP 3 — COMMIT
 # Re-read the temp file, apply mapping, run the appropriate processor.
 # =============================================================================
@@ -535,7 +618,7 @@ async def commit_import(
 
     # Read file
     try:
-        df = _read_table(temp_path)
+        df = _read_table(temp_path, file_type)
         raw_rows = df.fillna("").astype(str).to_dict(orient="records")
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Could not read file: {e}")
@@ -595,6 +678,17 @@ async def commit_import(
             "history_only": history_only,
             "snapshot_lines": snap["lines"],
         }
+    elif file_type in PAYMENT_FILES:
+        try:
+            file_id = await payment_files.mark_loaded(
+                db, file_type, payment_files.file_hash(temp_path), filename, _actor(user))
+            if file_type == "HISTORY_SHEET":
+                result = await payment_files.load_history(db, mapped_rows, file_id)
+                await db.commit()
+            else:
+                result = await _process_payment_sheet(db, mapped_rows, _actor(user), file_id)
+        except LedgerError as e:
+            raise HTTPException(status_code=409, detail=str(e))
     else:
         # Route to the appropriate processor
         result = await _process(db, file_type, mapped_rows, _actor(user))
@@ -629,8 +723,11 @@ def _apply_mapping(raw_rows: list, mapping: dict, file_type: str) -> list:
             if dest_field in mapped and (val is None or str(val).strip() in ("", "nan")):
                 continue
 
-            # Type coercions
-            if dest_field in (
+            # Type coercions. A payment's amount stays as the file has it, so one that
+            # can't be read is shown as unreadable, not as 0.
+            if file_type == "PAYMENT_SHEET" and dest_field == "amount":
+                val = str(val).strip()
+            elif dest_field in (
                 "usage_balance",
                 "etf_amount",
                 "last_payment_amount",
@@ -690,50 +787,38 @@ async def _process_ar_sheet(db: AsyncSession, rows: list, actor: str) -> dict:
     }
 
 
-async def _process_payment_sheet(db: AsyncSession, rows: list, actor: str) -> dict:
-    from controllers.payment import post_payment, PaymentSource
-    from datetime import date as dt
+async def _process_payment_sheet(db: AsyncSession, rows: list, actor: str, file_id: Optional[int] = None) -> dict:
+    """Every row goes to the waiting list; a person posts it from there. Rows with
+    something missing or unreadable go too, marked with what is wrong."""
+    from controllers.payments_waiting import add_waiting, read_amount
 
-    processed = 0
+    processed, total = 0, payment_files.ZERO
     errors = []
 
-    for i, row in enumerate(rows):
+    for number, row in payment_files.payment_rows(rows):
         try:
-            esiid = row.get("esiid", "")
-            amount = float(row.get("amount", 0))
-            if not esiid or amount <= 0:
-                continue
-
-            payment_date_raw = row.get("payment_date", "")
-            try:
-                from dateutil import parser as dparser
-
-                payment_date = dparser.parse(str(payment_date_raw)).date()
-            except Exception:
-                payment_date = dt.today()
-
-            await post_payment(
-                db=db,
-                esiid=esiid,
-                amount=amount,
-                payment_date=payment_date,
-                received_date=dt.today(),
-                method=row.get("method", "ACH").upper() or "ACH",
-                source=PaymentSource.PAYMENT_SHEET,
-                entered_by=actor,
-                account_number=row.get("account_number"),
-                reference_number=row.get("reference_number"),
-            )
+            async with db.begin_nested():
+                await add_waiting(
+                    db, actor, source="PAYMENT_SHEET", customer_id=row.get("account_number"),
+                    esi_id=row.get("esiid"), customer_name=row.get("customer_name"),
+                    amount=row.get("amount"), payment_date=row.get("payment_date"),
+                    method=row.get("method"), reference_number=row.get("reference_number"),
+                    file_row=number)
             processed += 1
+            total += read_amount(row.get("amount")) or 0
         except Exception as e:
             errors.append(
-                {"row": i + 2, "esiid": row.get("esiid", ""), "error": str(e)}
+                {"row": number, "esiid": row.get("esiid", ""), "error": str(e)}
             )
+    if file_id is not None:
+        await payment_files.finish_file(db, file_id, processed, total)
+    await db.commit()
 
     return {
         "file_type": "PAYMENT_SHEET",
         "status": "COMPLETED" if not errors else "COMPLETED_WITH_ERRORS",
         "processed": processed,
+        "total": float(total),
         "errors": errors,
     }
 

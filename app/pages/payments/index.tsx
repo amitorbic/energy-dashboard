@@ -1,11 +1,15 @@
-import { useState, useEffect, useCallback } from "react";
+import { Fragment, useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/router";
 import Layout from "../../components/Layout";
+import { HistoryDialog, PaymentTabs, ReasonDialog, day, errorText } from "../../components/PaymentParts";
+import { CreditMoves, type CreditMove } from "../../components/SplitDialog";
 import api from "../../utils/api";
+import { isAdmin } from "../../utils/auth";
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 interface Payment {
   id: number;
+  account_number: string | null;
   esiid: string;
   customer_name: string;
   payment_date: string;
@@ -24,6 +28,9 @@ interface Payment {
   is_bounced: boolean;
   bounce_reason?: string;
   created_at: string;
+  // A master account's payment: every meter's share, and the credits moved with it
+  parts: { payment_id: number; customer_id: string; esi_id: string; name: string; amount: number }[] | null;
+  credits: CreditMove[] | null;
 }
 
 interface DailySummary {
@@ -61,6 +68,10 @@ const STATUS_STYLE: Record<string, { background: string; color: string }> = {
   UNDER_REVIEW: { background: "var(--info-light-tint)", color: "var(--info-light)" },
 };
 
+const wholeOf = (p: Payment) =>
+  `all ${new Set([...(p.parts ?? []).map((x) => x.customer_id),
+    ...(p.credits ?? []).flatMap((c) => [c.from_customer_id, c.to_customer_id])]).size} meters it was posted to`;
+
 // Payment method is a category label, not a status — collapses to the shared
 // accent tint (same treatment as the Track badge in past-due/index.tsx).
 const METHOD_TINT = { background: "var(--accent-light-tint)", color: "var(--accent-light)" };
@@ -78,6 +89,7 @@ function BounceModal({
 }) {
   const [reason, setReason] = useState("");
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
@@ -91,7 +103,8 @@ function BounceModal({
             {fmt(payment.amount)} via {payment.method}
           </p>
           <p className="text-xs mt-2" style={{ color: "var(--danger-light)" }}>
-            This will reverse the balance update on the account.
+            {payment.parts ? `This will reverse the balance update on ${wholeOf(payment)}.`
+              : "This will reverse the balance update on the account."}
           </p>
         </div>
         <div>
@@ -106,6 +119,7 @@ function BounceModal({
             style={{ borderColor: "var(--ct-border-default)", color: "var(--ct-text-primary)" }}
           />
         </div>
+        {error && <p role="alert" className="text-sm" style={{ color: "var(--danger-light)" }}>{error}</p>}
         <div className="flex gap-2 pt-1">
           <button
             onClick={onClose}
@@ -118,8 +132,12 @@ function BounceModal({
             disabled={!reason.trim() || loading}
             onClick={async () => {
               setLoading(true);
-              await onConfirm(reason);
-              setLoading(false);
+              try {
+                await onConfirm(reason);
+              } catch (e) {
+                setError(errorText(e));
+                setLoading(false);
+              }
             }}
             className="flex-1 py-2 text-sm rounded-[var(--r-sm)] font-medium disabled:opacity-40 transition-colors"
             style={{ background: "var(--danger-light)", color: "#ffffff" }}
@@ -144,6 +162,10 @@ export default function PaymentsPage() {
   const [error, setError] = useState<string | null>(null);
   const [summary, setSummary] = useState<DailySummary | null>(null);
   const [bounceTarget, setBounceTarget] = useState<Payment | null>(null);
+  const [unpostTarget, setUnpostTarget] = useState<Payment | null>(null);
+  const [historyOf, setHistoryOf] = useState<number | null>(null);
+  const [admin, setAdmin] = useState(false);
+  useEffect(() => { setAdmin(isAdmin()); }, []);
 
   // Filters
   const [search, setSearch] = useState("");
@@ -200,11 +222,12 @@ export default function PaymentsPage() {
     fetchPayments();
   }, [fetchPayments]);
 
+  // Again whenever the list changes: a bounce, unpost or reverse changes today's total.
   useEffect(() => {
     api.get('/payments/summary/today')
       .then((res) => setSummary(res.data))
       .catch(() => {});
-  }, []);
+  }, [payments]);
 
   const handleBounce = async (reason: string) => {
     if (!bounceTarget) return;
@@ -216,7 +239,39 @@ export default function PaymentsPage() {
   const totalPages = Math.ceil(total / PAGE_SIZE);
 
   return (
-    <Layout title="Payment Ledger">
+    <Layout title="Payments">
+      <PaymentTabs />
+      {historyOf != null && <HistoryDialog query={`payment_id=${historyOf}`} onClose={() => setHistoryOf(null)} />}
+      {unpostTarget && (
+        <ReasonDialog
+          title="Unpost this payment?"
+          about={<>
+            <p className="font-medium" style={{ color: "var(--ct-text-primary)" }}>{unpostTarget.customer_name}</p>
+            <p>{fmt(unpostTarget.amount)}, paid {day(unpostTarget.payment_date)}, {unpostTarget.method}</p>
+          </>}
+          effect={unpostTarget.parts
+            ? `The whole payment goes back to the waiting list, and each amount is added back on ${wholeOf(unpostTarget)}.`
+            : "It goes back to the waiting list, and the amount is added back to the customer's balance."}
+          button="Unpost"
+          onClose={() => setUnpostTarget(null)}
+          onRun={async (reason) => {
+            await api.post(`/payments/${unpostTarget.id}/unpost`, { reason });
+            setUnpostTarget(null);
+            fetchPayments();
+          }}
+          instead={(error) => error.includes("Reverse it instead") ? {
+            button: "Reverse",
+            effect: unpostTarget.parts
+              ? `A correcting entry goes on the next bill of each of ${wholeOf(unpostTarget)}. The payment stays in the list as reversed.`
+              : "A correcting entry for the full amount goes on the customer's next bill. The payment stays in the list as reversed.",
+            run: async (reason) => {
+              await api.post(`/payments/${unpostTarget.id}/reverse`, { reason });
+              setUnpostTarget(null);
+              fetchPayments();
+            },
+          } : null}
+        />
+      )}
       {bounceTarget && (
         <BounceModal
           payment={bounceTarget}
@@ -396,6 +451,7 @@ export default function PaymentsPage() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b text-xs uppercase tracking-wide" style={{ background: "var(--ct-surface-hover)", borderColor: "var(--ct-border-default)", color: "var(--ct-text-muted)" }}>
+                <th className="text-left px-4 py-3 font-medium">Customer ID</th>
                 <th className="text-left px-4 py-3 font-medium">Customer</th>
                 <th className="text-left px-4 py-3 font-medium">ESIID</th>
                 <th className="text-left px-4 py-3 font-medium">Date</th>
@@ -417,19 +473,23 @@ export default function PaymentsPage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={12} className="py-16 text-center" style={{ color: "var(--ct-text-muted)" }}>
+                  <td colSpan={13} className="py-16 text-center" style={{ color: "var(--ct-text-muted)" }}>
                     Loading...
                   </td>
                 </tr>
               ) : payments.length === 0 ? (
                 <tr>
-                  <td colSpan={12} className="py-16 text-center" style={{ color: "var(--ct-text-muted)" }}>
+                  <td colSpan={13} className="py-16 text-center" style={{ color: "var(--ct-text-muted)" }}>
                     No payments found
                   </td>
                 </tr>
               ) : (
                 payments.map((p) => (
-                  <tr key={p.id} className="border-b last:border-0 hover:bg-[var(--ct-surface-hover)] transition-colors" style={{ borderColor: "var(--ct-border-subtle)" }}>
+                  <Fragment key={p.id}>
+                  <tr className="border-b last:border-0 hover:bg-[var(--ct-surface-hover)] transition-colors" style={{ borderColor: "var(--ct-border-subtle)" }}>
+                    <td className="px-4 py-3 font-mono text-xs" style={{ color: "var(--ct-text-primary)" }}>
+                      {p.account_number || "—"}
+                    </td>
                     <td className="px-4 py-3 font-medium max-w-[160px] truncate" style={{ color: "var(--ct-text-primary)" }}>
                       {p.customer_name}
                     </td>
@@ -437,7 +497,7 @@ export default function PaymentsPage() {
                       {p.esiid}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap" style={{ color: "var(--ct-text-secondary)" }}>
-                      {new Date(p.payment_date).toLocaleDateString()}
+                      {day(p.payment_date)}
                     </td>
                     <td className="px-4 py-3 text-right font-semibold" style={{ color: "var(--ct-text-primary)" }}>
                       {fmt(p.amount)}
@@ -494,7 +554,7 @@ export default function PaymentsPage() {
                     <td className="px-4 py-3 text-xs" style={{ color: "var(--ct-text-muted)" }}>
                       {p.source.replace(/_/g, " ").toLowerCase()}
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3 whitespace-nowrap space-x-3">
                       {p.status === "POSTED" && (
                         <button
                           onClick={() => setBounceTarget(p)}
@@ -505,8 +565,33 @@ export default function PaymentsPage() {
                           Bounce
                         </button>
                       )}
+                      {admin && p.status === "POSTED" && (
+                        <button onClick={() => setUnpostTarget(p)} className="text-xs hover:underline"
+                          style={{ color: "var(--ct-text-muted)" }}>
+                          Unpost
+                        </button>
+                      )}
+                      <button onClick={() => setHistoryOf(p.id)} className="text-xs hover:underline"
+                        style={{ color: "var(--ct-text-muted)" }}>
+                        History
+                      </button>
                     </td>
                   </tr>
+                  {p.parts && (
+                    <tr className="border-b" style={{ borderColor: "var(--ct-border-subtle)", background: "var(--ct-surface-hover)" }}>
+                      <td colSpan={13} className="px-4 py-2 pl-10 text-xs space-y-1" style={{ color: "var(--ct-text-secondary)" }}>
+                        <ul className="space-y-1">
+                          {p.parts.map((x) => (
+                            <li key={x.payment_id}>
+                              {fmt(x.amount)} to <span className="font-mono">{x.customer_id}</span>, {x.name}
+                            </li>
+                          ))}
+                        </ul>
+                        {!!p.credits?.length && <CreditMoves credits={p.credits} />}
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))
               )}
             </tbody>

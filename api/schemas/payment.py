@@ -3,8 +3,8 @@
 # Pydantic v2 request/response schemas
 # =============================================================================
 
-from pydantic import BaseModel, Field, field_validator
-from typing import Optional, List, Any
+from pydantic import BaseModel, Field, field_validator, model_validator
+from typing import Optional, List, Any, Literal
 from datetime import date, datetime
 from decimal import Decimal
 from enum import Enum
@@ -52,7 +52,7 @@ class ImportFileType(str, Enum):
 class PaymentCreate(BaseModel):
     """Staff manually records a payment"""
 
-    esiid: str = Field(..., min_length=1, max_length=30)
+    esiid: Optional[str] = None
     account_number: Optional[str] = None
     payment_date: date
     received_date: date
@@ -74,6 +74,85 @@ class PaymentCreate(BaseModel):
                 "applied_to_etf should only be set when applied_to is BOTH"
             )
         return v
+
+    @model_validator(mode="after")
+    def needs_an_id(self):
+        if not (self.account_number or "").strip() and not (self.esiid or "").strip():
+            raise ValueError("Give the customer ID (or at least the ESI ID)")
+        return self
+
+
+class WaitingEdit(BaseModel):
+    """Only the fields sent are changed"""
+
+    customer_id: Optional[str] = Field(default=None, max_length=50)
+    esi_id: Optional[str] = Field(default=None, max_length=50)
+    customer_name: Optional[str] = Field(default=None, max_length=255)
+    amount: Optional[Decimal] = Field(default=None, gt=0, le=Decimal("99999999.99"), decimal_places=2)
+    payment_date: Optional[date] = None
+    received_date: Optional[date] = None
+    method: Optional[PaymentMethod] = None
+    reference_number: Optional[str] = Field(default=None, max_length=100)
+    notes: Optional[str] = None
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+
+class WaitingShare(BaseModel):
+    """One meter's share of a master account's payment, and what it owed when the person looked"""
+
+    customer_id: str = Field(..., min_length=1, max_length=50)
+    owed: Decimal = Field(..., max_digits=12, decimal_places=2)
+    amount: Decimal = Field(..., ge=0, max_digits=10, decimal_places=2)
+
+
+class WaitingApproval(BaseModel):
+    """The customer ID is the one the person saw and approved"""
+
+    id: int
+    customer_id: str = Field(..., min_length=1, max_length=50)
+    shares: Optional[List[WaitingShare]] = Field(None, min_length=1, max_length=1000)
+
+
+class WaitingPost(BaseModel):
+    items: List[WaitingApproval] = Field(..., min_length=1, max_length=500)
+
+
+class ReasonBody(BaseModel):
+    reason: str = ""
+
+
+class AdjustmentBody(ReasonBody):
+    direction: Literal["charge", "credit"]
+    amount: str
+    tax_amount: Optional[str] = None
+    type_id: Optional[int] = None
+    entry_date: Optional[date] = None
+
+
+class AdjustmentAdd(AdjustmentBody):
+    customer_id: str
+    cancel_rebill_id: Optional[int] = None
+
+
+class TransferAdd(ReasonBody):
+    from_customer_id: str
+    to_customer_id: str
+    amount: str
+    entry_date: Optional[date] = None
+
+
+class LateFeeWaive(ReasonBody):
+    fee_entry_id: int
+    amount: str
+
+
+class AdjustmentTypeBody(BaseModel):
+    name: str
+    direction: Literal["charge", "credit", "either"] = "either"
+    usual_amount: Optional[str] = None
+    active: bool = True
+    summary_group: str = "Miscellaneous"
+    returned_fee: bool = False
 
 
 class PaymentResponse(BaseModel):
@@ -118,6 +197,13 @@ class PaymentResponse(BaseModel):
 
 
 # ── Bounce Recording ──────────────────────────────────────────────────────────
+
+
+class HistoryAssign(BaseModel):
+    """Whose old entries these are: all of one old customer ID, or one row that came without an ID."""
+    customer_id: str = Field(..., min_length=1)
+    old_customer_id: Optional[str] = None
+    row_id: Optional[int] = None
 
 
 class PaymentBounceUpdate(BaseModel):
@@ -206,6 +292,7 @@ class PaymentLedgerRow(BaseModel):
     """Compact row for the payments ledger page"""
 
     id: int
+    account_number: Optional[str] = None
     esiid: str
     customer_name: str
     payment_date: date
@@ -220,6 +307,9 @@ class PaymentLedgerRow(BaseModel):
     source: PaymentSource
     entered_by: str
     created_at: datetime
+    # A master account's payment: every meter's share, and the credits moved with it
+    parts: Optional[List[dict]] = None
+    credits: Optional[List[dict]] = None
 
     class Config:
         from_attributes = True

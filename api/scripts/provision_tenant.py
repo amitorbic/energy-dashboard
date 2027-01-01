@@ -208,9 +208,13 @@ def _parse_expected_keys(migrations_dir: str) -> set[tuple[str, str, str]]:
 # uq_esi_period (a cancelled row and its replacement share ESI + dates) and
 # 084 added uq_esi_period_live, which adds the stored is_live column
 # (1 = in force, NULL = cancelled history), so only live rows must be unique.
+# 104 replaced uq_dam with uq_dam_deal, so several deals can share an hour.
 _REPLACED_KEYS = {
     (t, "UQ", "esi_id,service_start,service_end"): (t, "UQ", "esi_id,service_start,service_end,is_live")
     for t in ("edi_867_usage", "billing_periods")
+} | {
+    ("dam_purchases", "UQ", "oper_date,hour_ending,zone"):
+        ("dam_purchases", "UQ", "oper_date,hour_ending,location,deal_number,buy_sell"),
 }
 
 

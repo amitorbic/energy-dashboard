@@ -15,6 +15,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from controllers import enrollment_core as core
+from controllers import enrollment_outside as outside
 from controllers.enrollment_core import EnrollmentError, _decimal, _s, to_date, us_date
 
 WAIT_DAYS = 3        # days before a missing step counts as missing
@@ -396,6 +397,7 @@ async def find(db: AsyncSession, today: Optional[date] = None) -> dict:
         a.add("answer_review", r["id"], r["tran_type"].replace("_", " ").capitalize(),
               f"received {_day(to_date(r['received_at']))}", r["result_note"] or "not applied",
               esi_id=r["esi_id"], contract={"cust_id": r["customer_id"]})
+    await outside.audit(db, a)
     return {"rows": a.found, "no_home": no_home}
 
 
@@ -404,7 +406,7 @@ async def mismatches(db: AsyncSession, check: Optional[str] = None, search: Opti
     res = await find(db)
     marks = {m["ref"]: m for m in await _rows(
         db, "SELECT ref, fingerprint, note, done_by, done_at FROM enrollment_audit_marks WHERE kind = 'mismatch'")}
-    counts, rows, n_reviewed, total = defaultdict(int), [], 0, 0
+    counts, n_outside, rows, n_reviewed, total = defaultdict(int), defaultdict(int), [], 0, 0
     q = (search or "").strip().lower()
     for r in res["rows"]:
         r["fingerprint"] = _fingerprint(r)
@@ -417,6 +419,7 @@ async def mismatches(db: AsyncSession, check: Optional[str] = None, search: Opti
                          ("esi_id", "customer_id", "company_name", "confirmation_sid")):
             continue
         counts[r["check"]] += 1
+        n_outside[r["check"]] += bool(r.get("outside"))
         if check and r["check"] != check:
             continue
         total += 1
@@ -424,10 +427,18 @@ async def mismatches(db: AsyncSession, check: Optional[str] = None, search: Opti
             r["reviewed"] = {k: m[k] for k in ("note", "done_by", "done_at")} if done else None
             rows.append(r)
     return {
-        "checks": [{"check": k, "group": g, "label": label, "count": counts[k]} for k, (g, label) in CHECKS.items()],
+        "checks": [{"check": k, "group": g, "label": label, "count": counts[k], "outside": n_outside[k]}
+                   for k, (g, label) in CHECKS.items()],
         "rows": rows, "total": total, "all": len(res["rows"]) - n_reviewed, "reviewed": n_reviewed,
         "contracts_without_enrollment": res["no_home"],
     }
+
+
+async def open_rows(db: AsyncSession) -> list[dict]:
+    """Every difference nobody accepted yet."""
+    marks = {m["ref"]: m["fingerprint"] for m in await _rows(
+        db, "SELECT ref, fingerprint FROM enrollment_audit_marks WHERE kind = 'mismatch'")}
+    return [r for r in (await find(db))["rows"] if marks.get(r["ref"]) != _fingerprint(r)]
 
 
 async def review(db: AsyncSession, ref: str, fingerprint: str, note: str, user: dict) -> None:

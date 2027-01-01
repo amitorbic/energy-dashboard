@@ -17,6 +17,7 @@ interface DamEntry {
   buy_sell: string;
   source: string;
   total_cost: number;
+  sleeve_fee: number | null;
 }
 
 interface DamSummary {
@@ -83,6 +84,63 @@ function emptyHours(): Record<number, HourRow> {
 }
 
 // ── Component ──────────────────────────────────────────────────────────────────
+const feeInput = "mt-1 block border rounded-[var(--r-lg)] px-3 py-2 text-sm outline-none focus:border-[var(--accent-light)]";
+const feeInputStyle = { borderColor: "var(--ct-border-default)", color: "var(--ct-text-primary)", background: "var(--ct-surface)" };
+
+/** One sleeve fee for all hours of some days, or of one deal in them. */
+function SleeveFeeForm({ day, onSaved }: { day: string; onSaved: () => void }) {
+  const [form, setForm] = useState({ first_day: day, last_day: day, deal_number: "", buy_sell: "", sleeve_fee: "" });
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ text: string; bad?: boolean } | null>(null);
+  const field = (name: keyof typeof form) => ({
+    value: form[name],
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm({ ...form, [name]: e.target.value }),
+    className: feeInput,
+    style: feeInputStyle,
+  });
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    const what = form.deal_number.trim() ? `deal ${form.deal_number.trim()}` : "every deal";
+    const side = form.buy_sell === "Both" ? "buys and sales" : form.buy_sell === "Buy" ? "buys" : "sales";
+    if (!window.confirm(`Set a sleeve fee of $${form.sleeve_fee}/MWh on the ${side} of ${what}, ${form.first_day} to ${form.last_day}? Fees already there are replaced.`)) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const r = await api.put("/dam/sleeve-fee", form);
+      setMessage({ text: `${r.data.hours} hours found, ${r.data.changed} changed` });
+      onSaved();
+    } catch (err: any) {
+      setMessage({ text: err?.response?.data?.detail || "The fee was not saved", bad: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const label = "text-xs font-medium";
+  const muted = { color: "var(--ct-text-muted)" };
+  return (
+    <form onSubmit={save} className="rounded-[var(--r-lg)] border p-4 flex flex-wrap items-end gap-3"
+      style={{ background: "var(--ct-surface)", borderColor: "var(--ct-border-default)" }}>
+      <label className={label} style={muted}>First day<input type="date" required {...field("first_day")} /></label>
+      <label className={label} style={muted}>Last day<input type="date" required {...field("last_day")} /></label>
+      <label className={label} style={muted}>Deal number<input type="text" placeholder="All deals" {...field("deal_number")} /></label>
+      <label className={label} style={muted}>Buy/Sell
+        <select required {...field("buy_sell")}>
+          <option value="">Choose</option>
+          <option value="Buy">Buys</option>
+          <option value="Sell">Sales</option>
+          <option value="Both">Both</option>
+        </select>
+      </label>
+      <label className={label} style={muted}>Sleeve fee ($/MWh)<input type="number" required step="any" min="0" {...field("sleeve_fee")} /></label>
+      <button type="submit" disabled={busy} className="px-4 py-2 text-sm rounded-[var(--r-lg)] disabled:opacity-50"
+        style={{ background: "var(--accent-light)", color: "#ffffff" }}>{busy ? "Saving…" : "Set fee"}</button>
+      {message && <span role="status" className="text-sm" style={{ color: message.bad ? "var(--danger-light)" : "var(--ct-text-secondary)" }}>{message.text}</span>}
+    </form>
+  );
+}
+
 export default function DamPage() {
   const [entries, setEntries] = useState<DamEntry[]>([]);
   const [summary, setSummary] = useState<DamSummary | null>(null);
@@ -97,6 +155,7 @@ export default function DamPage() {
   const [entryLocation, setEntryLocation] = useState("LZ_NORTH");
   const [entryDeal, setEntryDeal] = useState("");
   const [entryCP, setEntryCP] = useState("");
+  const [entryFee, setEntryFee] = useState("");
   const [entryBS, setEntryBS] = useState("Buy");
   const [hours, setHours] = useState<Record<number, HourRow>>(emptyHours());
   const [saving, setSaving] = useState(false);
@@ -175,6 +234,13 @@ export default function DamPage() {
       setEntryError("Enter at least one hour with volume > 0");
       return;
     }
+    const unpriced = Object.keys(hours).filter(
+      (he) => parseFloat(hours[+he].volume_mw) > 0 && !hours[+he].dam_price.trim(),
+    );
+    if (unpriced.length) {
+      setEntryError(`Price is missing for hour ending ${unpriced.join(", ")}. If it was 0, enter 0`);
+      return;
+    }
 
     setSaving(true);
     try {
@@ -183,7 +249,7 @@ export default function DamPage() {
         if (hours[i].volume_mw && parseFloat(hours[i].volume_mw) > 0) {
           hoursPayload[i] = {
             volume_mw: parseFloat(hours[i].volume_mw),
-            dam_price: parseFloat(hours[i].dam_price || "0"),
+            dam_price: parseFloat(hours[i].dam_price),
           };
         }
       }
@@ -192,6 +258,7 @@ export default function DamPage() {
         location: entryLocation,
         deal_number: entryDeal,
         counterparty: entryCP,
+        sleeve_fee: entryFee ? parseFloat(entryFee) : null,
         buy_sell: entryBS,
         hours: hoursPayload,
       });
@@ -236,8 +303,12 @@ export default function DamPage() {
   }
 
   async function handleDelete(id: number) {
-    if (!confirm("Delete this DAM entry?")) return;
-    await api.delete(`/dam/${id}`);
+    if (!confirm("Delete this DAM entry? A copy stays in the deal history.")) return;
+    try {
+      await api.delete(`/dam/${id}`);
+    } catch (e: any) {
+      alert(e?.response?.data?.detail || "The entry could not be deleted");
+    }
     fetchEntries();
     fetchSummary();
   }
@@ -371,7 +442,7 @@ export default function DamPage() {
                 <input
                   ref={fileRef}
                   type="file"
-                  accept=".xlsx,.xls"
+                  accept=".xlsx,.xlsm,.csv"
                   className="text-sm file:mr-3 file:py-1.5 file:px-3 file:rounded-[var(--r-lg)] file:border-0 file:text-xs file:font-semibold hover:file:opacity-90"
                   style={{ color: "var(--ct-text-secondary)" }}
                 />
@@ -387,20 +458,23 @@ export default function DamPage() {
               {uploadResult && (
                 <div
                   className="mt-3 p-3 rounded-[var(--r-lg)] text-xs border"
-                  style={uploadResult.error
+                  style={uploadResult.error || uploadResult.errors?.length
                     ? { background: "var(--danger-light-tint)", color: "var(--danger-light)", borderColor: "var(--danger-light-tint)" }
                     : { background: "var(--success-light-tint)", color: "var(--success-light)", borderColor: "var(--success-light-tint)" }}
                 >
                   {uploadResult.error
                     ? `Error: ${uploadResult.error}`
-                    : `✓ ${uploadResult.inserted} inserted · ${uploadResult.updated} updated · ${uploadResult.skipped} skipped`}
+                    : uploadResult.errors?.length
+                      ? `Nothing was saved. ${uploadResult.errors.length} hours need correcting in the file:`
+                      : `✓ ${uploadResult.inserted} inserted · ${uploadResult.updated} updated`}
                   {uploadResult.errors?.length > 0 && (
                     <div className="mt-1" style={{ color: "var(--danger-light)" }}>
                       {uploadResult.errors
-                        .slice(0, 3)
+                        .slice(0, 10)
                         .map((e: string, i: number) => (
                           <div key={i}>{e}</div>
                         ))}
+                      {uploadResult.errors.length > 10 && <div>and {uploadResult.errors.length - 10} more</div>}
                     </div>
                   )}
                 </div>
@@ -453,6 +527,23 @@ export default function DamPage() {
                     value={entryDeal}
                     onChange={(e) => setEntryDeal(e.target.value)}
                     placeholder="PW1467279NL"
+                    className="mt-1 w-full border rounded-[var(--r-lg)] px-3 py-2 text-sm font-mono outline-none focus:border-[var(--accent-light)]"
+                    style={{ borderColor: "var(--ct-border-default)", color: "var(--ct-text-primary)" }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="entry-fee" className="text-xs font-medium" style={{ color: "var(--ct-text-muted)" }}>
+                    Sleeve fee ($/MWh)
+                  </label>
+                  <input
+                    id="entry-fee"
+                    type="number"
+                    value={entryFee}
+                    onChange={(e) => setEntryFee(e.target.value)}
+                    placeholder="Not entered"
+                    step="any"
+                    min="0"
+                    onWheel={(e) => e.currentTarget.blur()}
                     className="mt-1 w-full border rounded-[var(--r-lg)] px-3 py-2 text-sm font-mono outline-none focus:border-[var(--accent-light)]"
                     style={{ borderColor: "var(--ct-border-default)", color: "var(--ct-text-primary)" }}
                   />
@@ -688,6 +779,7 @@ export default function DamPage() {
         {/* ── DAM Book Tab ── */}
         {activeTab === "book" && (
           <div className="space-y-4">
+            <SleeveFeeForm day={selectedDate} onSaved={fetchEntries} />
             {loading ? (
               <div className="text-center py-12 text-sm" style={{ color: "var(--ct-text-muted)" }}>
                 Loading...
@@ -715,7 +807,7 @@ export default function DamPage() {
                         {locEntries.length} hours ·{" "}
                         {fmt(
                           locEntries.reduce(
-                            (s, e) => s + Number(e.volume_mw),
+                            (s, e) => s + (e.buy_sell === "Sell" ? -1 : 1) * Number(e.volume_mw),
                             0,
                           ),
                           0,
@@ -730,8 +822,7 @@ export default function DamPage() {
                       </span>
                     </div>
                     <span className="text-xs" style={{ color: "var(--ct-text-muted)" }}>
-                      {locEntries[0]?.deal_number} ·{" "}
-                      {locEntries[0]?.counterparty}
+                      {new Set(locEntries.map((e) => e.deal_number)).size} deal(s)
                     </span>
                   </div>
                   <div className="overflow-x-auto">
@@ -741,11 +832,20 @@ export default function DamPage() {
                           <th className="text-left px-3 py-2 font-medium" style={{ color: "var(--ct-text-muted)" }}>
                             HE
                           </th>
+                          <th className="text-left px-3 py-2 font-medium" style={{ color: "var(--ct-text-muted)" }}>
+                            Deal
+                          </th>
+                          <th className="text-left px-3 py-2 font-medium" style={{ color: "var(--ct-text-muted)" }}>
+                            Buy/Sell
+                          </th>
                           <th className="text-right px-3 py-2 font-medium" style={{ color: "var(--ct-text-muted)" }}>
                             Volume MW
                           </th>
                           <th className="text-right px-3 py-2 font-medium" style={{ color: "var(--ct-text-muted)" }}>
                             DAM Price
+                          </th>
+                          <th className="text-right px-3 py-2 font-medium" style={{ color: "var(--ct-text-muted)" }}>
+                            Sleeve fee
                           </th>
                           <th className="text-right px-3 py-2 font-medium" style={{ color: "var(--ct-text-muted)" }}>
                             Total Cost
@@ -766,11 +866,20 @@ export default function DamPage() {
                             <td className="px-3 py-1.5 font-mono font-semibold" style={{ color: "var(--ct-text-secondary)" }}>
                               HE{String(e.hour_ending).padStart(2, "0")}
                             </td>
+                            <td className="px-3 py-1.5 font-mono" style={{ color: "var(--ct-text-secondary)" }}>
+                              {e.deal_number || "—"}
+                            </td>
+                            <td className="px-3 py-1.5" style={{ color: "var(--ct-text-secondary)" }}>
+                              {e.buy_sell}
+                            </td>
                             <td className="px-3 py-1.5 text-right font-mono" style={{ color: "var(--ct-text-primary)" }}>
                               {fmt(e.volume_mw)} MW
                             </td>
                             <td className="px-3 py-1.5 text-right font-mono" style={{ color: "var(--ct-text-primary)" }}>
                               ${fmt(e.dam_price)}
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-mono" style={{ color: "var(--ct-text-primary)" }}>
+                              {e.sleeve_fee == null ? "—" : `$${fmt(e.sleeve_fee, 4)}`}
                             </td>
                             <td className="px-3 py-1.5 text-right font-mono" style={{ color: "var(--ct-text-secondary)" }}>
                               ${fmt(e.total_cost)}

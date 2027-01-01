@@ -399,7 +399,7 @@ export default function MtmPage() {
             <div className="rounded-[var(--r-lg)] border px-4 py-3 text-xs space-y-1" style={{ background: "var(--accent-light-tint)", borderColor: "var(--accent-light-tint)" }}>
               <div style={{ color: "var(--accent-light)" }}>
                 Processed {calcResult.deals_processed} deal{calcResult.deals_processed === 1 ? "" : "s"} for {fmtDate(calcResult.calc_date)}
-                {calcResult.deals_skipped > 0 && ` · ${calcResult.deals_skipped} skipped (no market price)`}
+                {calcResult.deals_skipped > 0 && ` · ${calcResult.deals_skipped} skipped (no market price, or an hourly deal)`}
               </div>
               {calcResult.skipped_deals.length > 0 && (
                 <div style={{ color: "var(--ct-text-muted)" }}>Skipped: {calcResult.skipped_deals.join(", ")}</div>

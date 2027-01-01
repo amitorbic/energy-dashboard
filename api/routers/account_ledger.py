@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from controllers import account_ledger as ledger
-from middleware.auth import require_auth
+from middleware.auth import require_admin, require_auth
 from utils.database import get_db
 
 router = APIRouter(prefix="/billing-engine/ledger", tags=["billing-engine"])
@@ -103,9 +103,16 @@ async def sync_payments(esi_id: Optional[str] = Body(None, embed=True),
     return await _run(db, ledger.sync_payments(db, esi_id))
 
 
+async def _admin_to_post(post_now: bool, user: dict) -> None:
+    """Staff enter, an admin posts (user, 2026-12-26)."""
+    if post_now:
+        await require_admin(user)
+
+
 @router.post("/adjustments")
 async def add_adjustment(body: AdjustmentIn, db: AsyncSession = Depends(get_db),
                          user: dict = Depends(require_auth)):
+    await _admin_to_post(body.post_now, user)
     return await _run(db, ledger.add_adjustment(
         db, esi_id=body.esi_id, account_number=body.account_number, amount=body.amount,
         tax_amount=body.tax_amount, reference=body.reference, description=body.description,
@@ -117,6 +124,7 @@ async def add_adjustment(body: AdjustmentIn, db: AsyncSession = Depends(get_db),
 @router.post("/transfers")
 async def add_transfer(body: TransferIn, db: AsyncSession = Depends(get_db),
                        user: dict = Depends(require_auth)):
+    await _admin_to_post(body.post_now, user)
     return await _run(db, ledger.add_transfer(
         db, from_esi=body.from_esi_id, from_account=body.from_account_number,
         to_esi=body.to_esi_id, to_account=body.to_account_number, amount=body.amount,
@@ -133,7 +141,7 @@ async def edit_entry(entry_id: int, changes: dict = Body(...),
 
 @router.post("/entries/{entry_id}/post")
 async def post_entry(entry_id: int, posted_date: Optional[date] = Body(None, embed=True),
-                     db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+                     db: AsyncSession = Depends(get_db), user: dict = Depends(require_admin)):
     return {"posted_ids": await _run(db, ledger.post_entry(db, entry_id, _who(user), posted_date))}
 
 
@@ -148,6 +156,7 @@ async def correct_entry(entry_id: int, description: Optional[str] = Body(None, e
                         post_now: bool = Body(False, embed=True),
                         db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
     """Undo a posted entry with a new entry of the opposite amount."""
+    await _admin_to_post(post_now, user)
     return await _run(db, ledger.correct_entry(db, entry_id, _who(user), description, post_now))
 
 
