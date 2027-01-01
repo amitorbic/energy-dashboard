@@ -9,6 +9,7 @@ The ledger description is printed on the customer's bill, so a person's reason i
 kept in the history only.
 """
 
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
@@ -126,15 +127,26 @@ async def _customer_home(db: AsyncSession, customer_id: str) -> dict:
 # Enter (always pending)
 # ---------------------------------------------------------------------------
 
-def _positive(v, what: str = "The amount") -> Decimal:
+def _typed(v, what: str) -> Optional[Decimal]:
+    """An amount a person typed: plain digits with at most two decimals. read_amount
+    alone takes 1e3 as 1,000.00 and cuts 5.005 to 5.00."""
     d = read_amount(v)
+    if d is not None:
+        s = re.sub(r"[$,\s]", "", str(v))
+        if not re.fullmatch(r"[+-]?(\d+\.?\d*|\.\d+)", s) or Decimal(s) != d:
+            raise PaymentRefused(f"{what} must be plain dollars and cents, such as 25.00")
+    return d
+
+
+def _positive(v, what: str = "The amount") -> Decimal:
+    d = _typed(v, what)
     if d is None or d <= 0:
         raise PaymentRefused(f"{what} must be more than zero")
     return d
 
 
 def _tax(v) -> Decimal:
-    d = ZERO if v in (None, "") else read_amount(v)
+    d = ZERO if v in (None, "") else _typed(v, "The tax amount")
     if d is None or d < 0:
         raise PaymentRefused("The tax amount cannot be read or is below zero")
     return d

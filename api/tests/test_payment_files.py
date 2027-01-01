@@ -87,6 +87,15 @@ def test_a_file_with_nothing_in_it_can_be_tried_again():
     base.run(body)
 
 
+def test_common_payment_column_names_are_matched():
+    from routers.imports import auto_detect_mapping, payment_mapping
+    cols = ["Account Number", "Customer Name", "Amount", "Payment Date", "Method", "Reference Number"]
+    assert list(payment_mapping(cols).values()) == ["account_number", "customer_name", "amount", "payment_date",
+                                                    "method", "reference_number"]
+    assert payment_mapping(["Pay Amount", "Amount"]) == {"Pay Amount": "amount", "Amount": "skip"}  # a field once
+    assert auto_detect_mapping(["Amount"], "AR_SHEET") == {"Amount": "skip"}                          # others as before
+
+
 def test_other_sheets_read_amounts_as_before():
     from routers.imports import _apply_mapping
     m = {"A": "amount", "B": "usage_balance"}

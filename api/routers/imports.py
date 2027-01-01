@@ -242,6 +242,27 @@ def _read_table(path: str, file_type: str = "") -> "pd.DataFrame":
 # =============================================================================
 
 
+# Payment sheets only: whole column names the keywords below don't know.
+PAYMENT_COLUMNS = {
+    "amount": "amount", "payment amount": "amount", "amount paid": "amount", "paid amount": "amount",
+    "account number": "account_number", "account": "account_number", "customer number": "account_number",
+    "method": "method", "payment method": "method", "payment type": "method",
+    "reference number": "reference_number", "reference no": "reference_number", "reference": "reference_number",
+    "check number": "reference_number", "check no": "reference_number",
+    "date paid": "payment_date", "paid date": "payment_date",
+}
+
+
+def payment_mapping(columns: list) -> dict:
+    """auto_detect_mapping, then the whole names above for fields no column has yet."""
+    mapping = auto_detect_mapping(columns, "PAYMENT_SHEET")
+    for col in columns:
+        field = PAYMENT_COLUMNS.get(" ".join(str(col).lower().replace(".", " ").replace("_", " ").split()))
+        if field and mapping[col] == "skip" and field not in mapping.values():
+            mapping[col] = field
+    return mapping
+
+
 def auto_detect_mapping(columns: list, file_type: str) -> dict:
     mapping = {}
     for col in columns:
@@ -458,6 +479,7 @@ async def detect_columns(
     else:
         suggested_mapping = saved_mapping or (
             payment_files.history_mapping(columns) if file_type == "HISTORY_SHEET"
+            else payment_mapping(columns) if file_type == "PAYMENT_SHEET"
             else auto_detect_mapping(columns, file_type))
         sheet, sheets = df_full.attrs.get("sheet", ("", 1))
         if sheets > 1:

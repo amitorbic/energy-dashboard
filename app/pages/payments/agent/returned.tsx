@@ -30,7 +30,7 @@ function FeeDialog({ x, type, onClose, onSaved }: { x: Suggestion; type: string;
   const save = async () => {
     setBusy(true);
     try {
-      await api.post(`/payments/agent/suggestions/${x.id}/fee`, { amount: Number(amount), reason: reason.trim() });
+      await api.post(`/payments/agent/suggestions/${x.id}/fee`, { amount, reason: reason.trim() });
       onSaved();
     } catch (e) {
       setError(errorText(e));

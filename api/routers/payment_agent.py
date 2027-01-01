@@ -1,7 +1,7 @@
 """The payment audit and the payment agent, under /api/payments. Mounted before
 the payments router, whose /{payment_id} would take these addresses."""
 from datetime import date
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -83,7 +83,7 @@ class ConfirmReturned(BaseModel):
 
 
 class ConfirmFee(ReasonBody):
-    amount: float = Field(..., gt=0)
+    amount: Union[str, float]  # as typed; checked in controllers.adjustments
 
 
 class RuleText(BaseModel):

@@ -59,6 +59,9 @@ def test_enter_edit_void(monkeypatch):
         await no("more than zero", amount="0")
         await no("more than zero", amount="-5")
         await no("more than zero", amount="abc")
+        for odd in ("1e3", "5.005", 5.005):
+            await no("dollars and cents", amount=odd)
+        await no("dollars and cents", tax_amount="0.005")
         await no("tax amount", tax_amount="-1")
         await no("not found", customer_id="NOPE")
         await no("more than one ESI ID", customer_id="TWICE")
