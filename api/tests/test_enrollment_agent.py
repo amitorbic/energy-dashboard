@@ -119,6 +119,15 @@ def test_no_answer_after_the_wait(env, ai):
     assert queue(env)[1]["no_answer"] == 1
 
 
+def test_the_list_opens_when_the_batch_table_has_another_collation(env, ai):
+    """Live has enrollment_batches in another collation than enrollment_masterroll."""
+    env.x("ALTER TABLE enrollment_batches CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci")
+    res = env.ercot(env.conf(E[0]))
+    env.run(R.submit_batch(res["batch_no"], env.db, USER))
+    env.x("UPDATE enrollment_batches SET submitted_at = NOW() - INTERVAL 5 DAY")
+    assert queue(env)[1]["no_answer"] == 1
+
+
 def test_reject_is_explained_fixed_and_sent_again(env, ai):
     sid, rid = rejected(env)
     q, n = queue(env)

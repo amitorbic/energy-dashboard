@@ -152,7 +152,7 @@ async def queue(db: AsyncSession, pending: dict, today: Optional[date] = None) -
         "#rejected")
     waiting = await _rows(db, """
         SELECT h.esi_id, DATE(b.submitted_at) AS sent FROM enrollment_masterroll h
-        JOIN enrollment_batches b ON b.batch_no = h.batch_no
+        JOIN enrollment_batches b ON b.batch_no COLLATE utf8mb4_unicode_ci = h.batch_no
         WHERE h.status = 'submitted' AND h.ercot_status IS NULL AND b.submitted_at < :d
     """, d=today - timedelta(days=values["answer_wait_days"] - 1))
     add("no_answer", 1, "No answer from ERCOT", len(waiting),
