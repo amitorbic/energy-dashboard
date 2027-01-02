@@ -87,6 +87,25 @@ def test_batches_ready_blocked_and_a_yes(env, ai):
     assert "ercot" not in n and "internal" not in n and n["unsent"] >= 1
 
 
+def test_an_esi_id_outside_the_ercot_list_is_flagged_not_blocked(env, ai):
+    good, short = env.conf(E[0]), env.conf("1234")
+    moving, none = env.conf("8" * 17, "Assignment"), env.conf("")
+    q, n = queue(env)
+    g = q["groups"]
+    assert {x["sid"]: x["not_listed"] for x in g["ercot"]} == {good: False, short: True}
+    assert {x["sid"]: x["not_listed"] for x in g["internal"]} == {moving: True}
+    assert [(x["sid"], x["not_listed"]) for x in g["blocked"]] == [(none, False)]
+    assert (n["not_listed"], n["ercot"]) == (2, 1) and "internal" not in n      # flagged ones are not called ready
+    # a person may still send one after checking it, and the batch says it again
+    res = env.ercot(good, short)
+    assert res["inserted"] == 2 and not res["skipped"] and env.homes("1234")[0]["status"] == "pending"
+    assert any("not in the ERCOT ESI ID list" in x["reason"] for x in res["notes"])
+    # the flag goes once the list has the meter
+    env.x("INSERT INTO esi_id_master (esi_id, duns) VALUES (:e, '957877905')", e="8" * 17)
+    q, n = queue(env)
+    assert not q["groups"]["internal"][0]["not_listed"] and n["internal"] == 1 and "not_listed" not in n
+
+
 def test_send_ahead_and_wait_rules_change_the_list(env, ai):
     far = TODAY + timedelta(days=20)
     while far.weekday() > 4:

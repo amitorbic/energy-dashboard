@@ -24,6 +24,7 @@ interface Row {
   start: string | null;
   note?: string | null;
   not_signed?: boolean;
+  not_listed?: boolean;
   reason?: string | null;
   response_id?: number;
   reason_code?: string | null;
@@ -103,7 +104,8 @@ function List({ rows, last, cell }: { rows: Row[]; last: string; cell: (r: Row) 
 
 function Batch({ rows, ercot, onDone }: { rows: Row[]; ercot: boolean; onDone: (msg: string) => void }) {
   const sids = [...new Set(rows.map((r) => r.sid))];
-  const [off, setOff] = useState<Set<number>>(new Set());
+  // An ESI ID outside the ERCOT list starts unticked: a person checks it, then ticks it.
+  const [off, setOff] = useState<Set<number>>(() => new Set(rows.filter((r) => r.not_listed).map((r) => r.sid)));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const chosen = sids.filter((s) => !off.has(s));
@@ -118,7 +120,10 @@ function Batch({ rows, ercot, onDone }: { rows: Row[]; ercot: boolean; onDone: (
   const approve = async () => {
     const what = ercot ? "a MassRoll batch for ERCOT" : "an internal batch";
     const unsigned = new Set(rows.filter((r) => r.not_signed && !off.has(r.sid)).map((r) => r.sid)).size;
-    const warn = unsigned ? ` ${unsigned} of them not marked signed.` : "";
+    const unlisted = rows.filter((r) => r.not_listed && !off.has(r.sid)).length;
+    const warn =
+      (unsigned ? ` ${unsigned} of them not marked signed.` : "") +
+      (unlisted ? ` ${unlisted} ESI ID(s) not in the ERCOT list.` : "");
     if (!window.confirm(`Make ${what} from ${chosen.length} confirmation(s)?${warn}`)) return;
     setBusy(true);
     setError(null);
@@ -153,6 +158,7 @@ function Batch({ rows, ercot, onDone }: { rows: Row[]; ercot: boolean; onDone: (
           <label className="flex items-center gap-1.5">
             <input type="checkbox" checked={!off.has(r.sid)} disabled={busy} onChange={() => toggle(r.sid)} aria-label={`Include confirmation ${r.sid}`} />
             {r.not_signed && <span style={{ color: "var(--amber-light)" }}>Not marked signed</span>}
+            {r.not_listed && <span style={{ color: "var(--amber-light)" }}>Review: ESI ID not in the ERCOT list</span>}
             {r.note && <span style={muted}>{r.note}</span>}
           </label>
         )}

@@ -34,6 +34,7 @@ interface PendingRecord {
   own_start?: string | null;
   effective_start_date?: string | null;
   not_signed?: boolean;
+  not_listed?: boolean;
 }
 
 interface HeldRecord {
@@ -272,7 +273,10 @@ function RecordTable({
                     className="rounded"
                   />
                 </td>
-                <td className="px-3 py-2 font-mono whitespace-nowrap">{rec.esiid || "—"}</td>
+                <td className="px-3 py-2 font-mono whitespace-nowrap">
+                  {rec.esiid || "—"}
+                  {rec.not_listed && <div className="text-xs font-sans" style={{ color: "var(--amber-light)" }}>Review: not in the ERCOT list</div>}
+                </td>
                 <td className="px-3 py-2 max-w-[180px] truncate" title={rec.customer_name}>
                   {rec.customer_name}
                   {rec.not_signed && <div className="text-xs" style={{ color: "var(--amber-light)" }}>Not marked signed</div>}

@@ -160,6 +160,7 @@ async def _resolve_effective_dates(db: AsyncSession, records: list) -> None:
         meta = esi_meta.get(rec.get("esiid") or "", {})
         duns = meta.get("duns")
         rec["_duns"] = duns
+        rec["_not_listed"] = bool(rec.get("esiid")) and rec["esiid"] not in esi_meta
         if rec.get("pmvi") and duns in _TDSP_BY_DUNS:
             rec["_priority_code"] = _TDSP_BY_DUNS[duns][1]
 
@@ -497,7 +498,8 @@ async def get_pending(
         row["date_note"] = row.get("_date_note")
         row["date_warning"] = row.get("_date_error")
         row["not_signed"] = not row.pop("contract_received", None)   # a warning only, it blocks nothing
-        for k in ("_effective_date", "_duns", "_priority_code", "_date_note", "_date_error"):
+        row["not_listed"] = row.get("_not_listed", False)   # a person reviews it; it blocks nothing
+        for k in ("_effective_date", "_duns", "_not_listed", "_priority_code", "_date_note", "_date_error"):
             row.pop(k, None)
 
     plan_result = await db.execute(

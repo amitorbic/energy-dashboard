@@ -87,7 +87,8 @@ async def prepare(db: AsyncSession, pending: dict, values: dict, today: Optional
     for r in recs:
         row = {"sid": r["sid"], "esi_id": r.get("esiid") or "", "customer_name": r.get("customer_name") or "",
                "type": r.get("type_of_contract") or "New", "start": r.get("effective_start_date") or r.get("start_date"),
-               "note": r.get("date_note"), "not_signed": bool(r.get("not_signed"))}
+               "note": r.get("date_note"), "not_signed": bool(r.get("not_signed")),
+               "not_listed": bool(r.get("not_listed"))}
         try:
             row["route"] = route(r)
         except EnrollmentError as e:
@@ -163,9 +164,13 @@ async def queue(db: AsyncSession, pending: dict, today: Optional[date] = None) -
     add("unsent", 1, "Batches made but not marked submitted", r[0]["n"],
         f"{int(r[0]['homes'])} enrollments are in them", "Send the MassRoll file, then mark the batch submitted",
         "/enrollment/batches")
-    add("ercot", 2, "Ready to send to ERCOT", len(groups["ercot"]), "Nothing is missing" + _rule(by, "send_ahead_days"),
+    odd = {g: sum(x["not_listed"] for x in groups[g]) for g in ("ercot", "internal")}
+    add("not_listed", 2, "ESI IDs to review", sum(odd.values()), "They are not in the ERCOT ESI ID list: a wrong number, "
+        "or a meter newer than the list", "Check each one, then tick it to include it",
+        "#ercot" if odd["ercot"] else "#internal")
+    add("ercot", 2, "Ready to send to ERCOT", len(groups["ercot"]) - odd["ercot"], "Nothing is missing" + _rule(by, "send_ahead_days"),
         "Check the list and approve the batch", "#ercot")
-    add("internal", 2, "Ready as an internal batch", len(groups["internal"]),
+    add("internal", 2, "Ready as an internal batch", len(groups["internal"]) - odd["internal"],
         "Renewals, B&E and Assignments that do not go to ERCOT", "Check the list and approve the batch", "#internal")
     add("blocked", 2, "Confirmations that cannot be enrolled yet", len(groups["blocked"]),
         "Something is missing or not allowed", "See the reason next to each one", "#blocked")

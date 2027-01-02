@@ -167,6 +167,8 @@ Where this differs from the older sections below, this section is current.
   `going_final`, its contracts end on the new start day, and its contracts that
   had not started are cancelled. A start of today or earlier is active at once;
   a later one waits for Mark Active.
+- An ESI ID that is not in the ERCOT ESI ID list (`esi_id_master`) is flagged for a
+  person to review, not blocked. On the Agent page it starts unticked.
 - One ESI ID can hold at most one active, one going-final and one open
   (pending/submitted) home; the database refuses a second.
 - Cancel works on pending and submitted enrollments only.
